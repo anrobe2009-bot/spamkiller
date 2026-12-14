@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Spamkiller
+Comment=E-Mail-Postfächer auf Spam prüfen
+Exec=spamkiller
+Icon=spamkiller
+Terminal=false
+Categories=Network;Email;

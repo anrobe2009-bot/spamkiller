@@ -1,0 +1,14 @@
+schluessel.key
+config.json
+spam_regeln.json
+whitelist.json
+protokoll.txt
+zaehler.json
+*.log
+.sicherung/
+vergleich/
+__pycache__/
+tmp*/
+spamkiller.lock
+spamkiller.zeigen*
+spamkiller-*-linux.tar.gz

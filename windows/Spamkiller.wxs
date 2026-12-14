@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Spamkiller" Manufacturer="Spamkiller" Version="$(var.SpamkillerVersion)" Language="1031"
+           Scope="perUser" UpgradeCode="F0620B71-F620-436C-8E0C-984FDF0B394D">
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="SPAMKILLER_AUTOSTART" Secure="yes" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="InstallOrdner" Name="Spamkiller">
+        <Component Id="Programm" Guid="A119C405-32FF-4AF3-839A-D2B6D377D004">
+          <File Id="Exe" Source="$(var.SpamkillerExe)" />
+          <RegistryValue Root="HKCU" Key="Software\Spamkiller\Installer" Name="Programm"
+                         Type="integer" Value="1" KeyPath="yes" />
+          <RemoveFolder Id="InstallOrdnerEntfernen" On="uninstall" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="DesktopSymbol" Guid="43E64F48-281F-4F0C-B789-174A0BA3F510">
+        <Shortcut Id="DesktopLink" Name="Spamkiller" Target="[#Exe]" Arguments="--qt"
+                  WorkingDirectory="InstallOrdner" />
+        <RegistryValue Root="HKCU" Key="Software\Spamkiller\Installer" Name="Desktop"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFile Id="AutostartEntfernen" Directory="StartupFolder"
+                    Name="Spamkiller.lnk" On="uninstall" />
+      </Component>
+    </StandardDirectory>
+    <StandardDirectory Id="StartupFolder">
+      <Component Id="AutostartSymbol" Guid="C3821709-4BE4-45C4-B562-F02BDF069EC7"
+                 Condition='SPAMKILLER_AUTOSTART = "1"'>
+        <Shortcut Id="AutostartLink" Name="Spamkiller" Target="[#Exe]"
+                  Arguments="--qt --versteckt" WorkingDirectory="InstallOrdner" />
+        <RegistryValue Root="HKCU" Key="Software\Spamkiller\Installer" Name="Autostart"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Spamkiller" Title="Spamkiller" Level="1">
+      <ComponentRef Id="Programm" />
+      <ComponentRef Id="DesktopSymbol" />
+      <ComponentRef Id="AutostartSymbol" />
+    </Feature>
+    <UI>
+      <TextStyle Id="Standard" FaceName="Segoe UI" Size="10" />
+      <Property Id="DefaultUIFont" Value="Standard" />
+      <Dialog Id="Installation" Width="360" Height="155" Title="Spamkiller installieren"
+              FirstControl="Autostart" DefaultControl="Installieren" CancelControl="Abbrechen">
+        <Control Id="Einleitung" Type="Text" X="16" Y="16" Width="328" Height="40"
+                 Text="Spamkiller wird für Ihr Windows-Konto installiert. Auf dem Desktop wird eine Verknüpfung angelegt." />
+        <Control Id="Autostart" Type="CheckBox" X="16" Y="72" Width="328" Height="18"
+                 Property="SPAMKILLER_AUTOSTART" CheckBoxValue="1"
+                 Text="Bei der Windows-&amp;Anmeldung starten" />
+        <Control Id="Installieren" Type="PushButton" X="146" Y="117" Width="94" Height="22"
+                 Text="&amp;Installieren">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Abbrechen" Type="PushButton" X="250" Y="117" Width="94" Height="22"
+                 Text="A&amp;bbrechen">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+      <Dialog Id="Fertig" Width="360" Height="115" Title="Spamkiller installiert"
+              FirstControl="Schliessen" DefaultControl="Schliessen" CancelControl="Schliessen">
+        <Control Id="Text" Type="Text" X="16" Y="16" Width="328" Height="40"
+                 Text="Spamkiller ist installiert. Öffnen Sie das Programm über das Desktop-Symbol." />
+        <Control Id="Schliessen" Type="PushButton" X="250" Y="77" Width="94" Height="22"
+                 Text="&amp;Schließen">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+    </UI>
+    <InstallUISequence>
+      <Show Dialog="Installation" Before="CostFinalize" Condition="NOT Installed AND NOT RESUME" />
+      <Show Dialog="Fertig" OnExit="success" Condition="NOT Installed" />
+    </InstallUISequence>
+  </Package>
+</Wix>
