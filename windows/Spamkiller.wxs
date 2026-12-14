@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<?ifndef SpamkillerVersion ?>
+  <?define SpamkillerVersion = "1.0.0" ?>
+<?endif ?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Spamkiller" Manufacturer="Spamkiller" Version="$(var.SpamkillerVersion)" Language="1031"
            Scope="perUser" UpgradeCode="F0620B71-F620-436C-8E0C-984FDF0B394D">
@@ -42,28 +45,28 @@
     <UI>
       <TextStyle Id="Standard" FaceName="Segoe UI" Size="10" />
       <Property Id="DefaultUIFont" Value="Standard" />
-      <Dialog Id="Installation" Width="360" Height="155" Title="Spamkiller installieren"
-              FirstControl="Autostart" DefaultControl="Installieren" CancelControl="Abbrechen">
+      <Dialog Id="Installation" Width="360" Height="155" Title="Spamkiller installieren">
         <Control Id="Einleitung" Type="Text" X="16" Y="16" Width="328" Height="40"
+                 TabSkip="yes"
                  Text="Spamkiller wird für Ihr Windows-Konto installiert. Auf dem Desktop wird eine Verknüpfung angelegt." />
         <Control Id="Autostart" Type="CheckBox" X="16" Y="72" Width="328" Height="18"
                  Property="SPAMKILLER_AUTOSTART" CheckBoxValue="1"
                  Text="Bei der Windows-&amp;Anmeldung starten" />
         <Control Id="Installieren" Type="PushButton" X="146" Y="117" Width="94" Height="22"
-                 Text="&amp;Installieren">
+                 Text="&amp;Installieren" Default="yes">
           <Publish Event="EndDialog" Value="Return" />
         </Control>
         <Control Id="Abbrechen" Type="PushButton" X="250" Y="117" Width="94" Height="22"
-                 Text="A&amp;bbrechen">
+                 Text="A&amp;bbrechen" Cancel="yes">
           <Publish Event="EndDialog" Value="Exit" />
         </Control>
       </Dialog>
-      <Dialog Id="Fertig" Width="360" Height="115" Title="Spamkiller installiert"
-              FirstControl="Schliessen" DefaultControl="Schliessen" CancelControl="Schliessen">
+      <Dialog Id="Fertig" Width="360" Height="115" Title="Spamkiller installiert">
         <Control Id="Text" Type="Text" X="16" Y="16" Width="328" Height="40"
+                 TabSkip="yes"
                  Text="Spamkiller ist installiert. Öffnen Sie das Programm über das Desktop-Symbol." />
         <Control Id="Schliessen" Type="PushButton" X="250" Y="77" Width="94" Height="22"
-                 Text="&amp;Schließen">
+                 Text="&amp;Schließen" Default="yes" Cancel="yes">
           <Publish Event="EndDialog" Value="Return" />
         </Control>
       </Dialog>
