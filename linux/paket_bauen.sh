@@ -16,13 +16,13 @@ paket="$arbeit/$name"
 mkdir -p "$paket/linux" "$paket/windows"
 
 for datei in spamkiller.py spamkiller_qt.py spamkiller_ansage.py spamkiller_kern.py \
-    programm_hilfen.py passwort_krypto.py README.md LICENSE NOTICE DRITTLIZENZEN.md VERSION \
+    programm_hilfen.py passwort_krypto.py README.md BARRIEREFREIHEIT.md LICENSE NOTICE DRITTLIZENZEN.md VERSION \
     linux/INSTALL.md windows/BAU.md windows/__init__.py windows/laufzeit.py; do
     cp -- "$projekt/$datei" "$paket/$datei"
 done
 cp -- "$projekt/linux/spamkiller.desktop" "$projekt/linux/spamkiller.svg" "$paket/"
 install -m 755 "$projekt/linux/spamkiller" "$paket/spamkiller"
 
-tar -czf "$arbeit/$name.tar.gz" -C "$arbeit" "$name"
+tar --owner=0 --group=0 --numeric-owner -czf "$arbeit/$name.tar.gz" -C "$arbeit" "$name"
 cp -- "$arbeit/$name.tar.gz" "./$name.tar.gz"
 printf '%s\n' "$name.tar.gz"

@@ -13,11 +13,14 @@ from PySide6.QtCore import (
     QAbstractNativeEventFilter, QAbstractTableModel, QEvent, QModelIndex, QObject, QRect, Qt,
     QThread, QTimer, Signal, Slot,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtGui import (
+    QColor, QContextMenuEvent, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPen, QPixmap,
+    QShortcut,
+)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QListWidget, QMessageBox, QPushButton, QPlainTextEdit, QSizePolicy, QSpinBox,
+    QLineEdit, QListWidget, QMenu, QMessageBox, QPushButton, QPlainTextEdit, QSizePolicy, QSpinBox,
     QStyledItemDelegate, QSystemTrayIcon, QTableView, QTextEdit, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
@@ -67,6 +70,60 @@ def fokusrahmen(painter, rect):
 def tabfolge(widgets):
     for vorher, nachher in zip(widgets, widgets[1:] + widgets[:1]):
         QWidget.setTabOrder(vorher, nachher)
+
+
+def textmenue_tasten(feld, empfaenger=None):
+    def oeffnen():
+        ziel = feld.viewport() if isinstance(feld, (QPlainTextEdit, QTextEdit)) else feld
+        position = ziel.rect().center()
+        event = QContextMenuEvent(QContextMenuEvent.Reason.Keyboard, position,
+                                  ziel.mapToGlobal(position))
+        QApplication.sendEvent(ziel, event)
+
+    for taste in ("Shift+F10", "Menu"):
+        shortcut = QShortcut(QKeySequence(taste), empfaenger or feld)
+        shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        shortcut.setAutoRepeat(False)
+        shortcut.activated.connect(oeffnen)
+
+
+def dialog_ausfuehren(dialog):
+    parent = dialog.parentWidget()
+    fokus = parent.focusWidget() if parent is not None else None
+    ergebnis = dialog.exec()
+    if fokus is not None and isValid(fokus) and fokus.isVisible() and fokus.isEnabled():
+        fokus.window().activateWindow()
+        fokus.setFocus(Qt.FocusReason.OtherFocusReason)
+    return ergebnis
+
+
+def meldungsdialog(parent, titel, text, frage=False):
+    box = QMessageBox(parent)
+    box.setWindowTitle(titel)
+    box.setAccessibleName(titel)
+    box.setAccessibleDescription(text)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.setText(text)
+    box.setIcon(QMessageBox.Icon.Question if frage else QMessageBox.Icon.Information)
+    standard = QMessageBox.StandardButton
+    box.setStandardButtons(standard.Yes | standard.No if frage else standard.Ok)
+    for rolle, name, beschreibung in (
+            (standard.Yes, "Ja", "Die Aktion bestätigen."),
+            (standard.No, "Nein", "Die Aktion abbrechen."),
+            (standard.Ok, "OK", "Die Meldung schließen.")):
+        knopf = box.button(rolle)
+        if knopf is not None:
+            knopf.setText(name)
+            knopf.setAccessibleName(name)
+            knopf.setAccessibleDescription(beschreibung)
+            knopf.setStyleSheet(f"QPushButton:focus {{ border: 2px solid {sk.BG3}; }}")
+    sicher = box.button(standard.No if frage else standard.Ok)
+    box.setDefaultButton(sicher)
+    box.setEscapeButton(sicher)
+    sicher.setFocus()
+    ergebnis = dialog_ausfuehren(box)
+    box.deleteLater()
+    return ergebnis == standard.Yes
 
 
 class Knopf(QPushButton):
@@ -179,6 +236,7 @@ class Fenster(QWidget):
         self.status = QLineEdit()
         self.status.setReadOnly(True)
         self.status.setAccessibleName("Meldungen")
+        textmenue_tasten(self.status)
         self.status.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.meldung("", sprechen=False)
 
@@ -202,36 +260,29 @@ class Fenster(QWidget):
         self.anpassen()
 
     def dialog(self, titel, text, frage=False):
-        box = QMessageBox(self)
-        box.setWindowTitle(titel)
-        box.setTextFormat(Qt.TextFormat.PlainText)
-        box.setText(text)
-        box.setIcon(QMessageBox.Icon.Question if frage else QMessageBox.Icon.Information)
-        if frage:
-            sicher = box.addButton("Nein", QMessageBox.ButtonRole.NoRole)
-            ja = box.addButton("Ja", QMessageBox.ButtonRole.YesRole)
-        else:
-            sicher = box.addButton(QMessageBox.StandardButton.Ok)
-        box.setDefaultButton(sicher)
-        box.setEscapeButton(sicher)
-        sicher.setFocus()
-        QTimer.singleShot(0, sicher.setFocus)
-        box.exec()
-        return frage and box.clickedButton() is ja
+        return meldungsdialog(self, titel, text, frage)
 
     def hilfe(self):
         self.dialog("Tastaturhilfe", self.hilfetext)
 
 
 class Hauptfenster(Fenster):
+    mnemonik = dict(postfach="D", protokoll="P", whitelist="W", keywords="K", pruefen="J",
+                    liste="L", einstellungen="E", startstopp="S", beenden="B")
     hilfetext = ("Tab und Umschalt+Tab wechseln den Fokus. Pfeiltasten wechseln die Kacheln. "
                  "Eingabe und Leertaste lösen Knöpfe aus. Strg+Plus und Strg+Minus ändern "
-                 "die Schriftgröße, Strg+0 setzt sie zurück. F1 öffnet diese Hilfe.")
+                 "die Schriftgröße, Strg+0 setzt sie zurück. F1 öffnet diese Hilfe.\n\n"
+                 "Alt+D: Durchgeschlüpfte Mails, Alt+P: Protokoll, Alt+W: Whitelist, "
+                 "Alt+K: Keywords, Alt+J: Jetzt prüfen, Alt+L: Spam-Liste laden, "
+                 "Alt+E: Einstellungen, Alt+S: Starten oder Stoppen, Alt+B oder Esc: Fenster ausblenden. "
+                 "In den Einstellungen lässt sich das Programm ganz beenden. "
+                 "Umschalt+F10 oder die Menütaste öffnet das Kontextmenü im Textfeld.")
 
     def __init__(self, controller, ansage=melden, bildschirm=None):
         super().__init__(ansage)
         self.controller = controller
         self.setWindowTitle("Spam-Killer")
+        self.setAccessibleName("Spam-Killer")
         self.kopf = QWidget()
         kopf = QHBoxLayout(self.kopf)
         kopf.setContentsMargins(0, 0, 0, 0)
@@ -253,6 +304,11 @@ class Hauptfenster(Fenster):
         self.kacheln = {}
         for i, (name, titel, untertitel) in enumerate(EINTRAEGE):
             kachel = Kachel(name, titel, untertitel, partial(controller.aktion, name))
+            taste = self.mnemonik[name]
+            shortcut = QShortcut(QKeySequence(f"Alt+{taste}"), self)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(partial(self.kachel_ausloesen, kachel))
+            self.shortcuts.append(shortcut)
             kachel.installEventFilter(self)
             self.kacheln[name] = kachel
             grid.addWidget(kachel, i // 2, i % 2, 1, 2 if name == "beenden" else 1)
@@ -278,10 +334,16 @@ class Hauptfenster(Fenster):
         self.shortcuts.append(esc)
         self.stand("gestoppt", "Gestoppt", controller._info_text(), False)
 
+    @staticmethod
+    def kachel_ausloesen(kachel):
+        kachel.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        kachel.click()
+
     def kopffeld(self, name, layout, anteil):
         feld = QPlainTextEdit()
         feld.setReadOnly(True)
         feld.setAccessibleName(name)
+        textmenue_tasten(feld)
         feld.setTabChangesFocus(True)
         feld.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         feld.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -546,6 +608,21 @@ class MailTabelle(QTableView):
         )
         self.setItemDelegate(MailDelegat(self))
 
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self.viewport().update()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.viewport().update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.hasFocus() and not self.currentIndex().isValid():
+            painter = QPainter(self.viewport())
+            fokusrahmen(painter, self.viewport().rect())
+            painter.end()
+
     def umschalten(self, index):
         modell = self.model()
         erneuert = (Qt.CheckState.Unchecked if index.row() in modell.markiert else Qt.CheckState.Checked)
@@ -631,6 +708,7 @@ class Postfach(Fenster):
     def __init__(self, parent, verbindungen, regeln, whitelist, auftraege, ansage=melden):
         super().__init__(ansage, parent)
         self.setWindowTitle("📋 Postfach Übersicht")
+        self.setAccessibleName("Postfach Übersicht")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         escape = QShortcut(QKeySequence("Esc"), self)
         escape.activated.connect(self.close)
@@ -963,6 +1041,10 @@ class FormularDialog(QDialog):
         super().__init__(parent)
         self.ansage = ansage
         self.setWindowTitle(titel)
+        self.setAccessibleName(titel)
+        hilfe = QShortcut(QKeySequence("F1"), self)
+        hilfe.setAutoRepeat(False)
+        hilfe.activated.connect(self.hilfe)
         self.setFont(schrift(11))
         self.setStyleSheet(f"""
             QDialog {{ background: {sk.BG}; }}
@@ -978,7 +1060,7 @@ class FormularDialog(QDialog):
             QCheckBox {{ color: {sk.GRUEN}; border: 2px solid transparent; }}
             QLineEdit:focus, QSpinBox:focus, QListWidget:focus, QCheckBox:focus,
             QLabel#status:focus {{ border: 2px solid {FOKUS}; }}
-            QLabel#status {{ border: 2px solid transparent; }}
+            QLabel#status:!focus {{ border: 2px solid transparent; }}
             QLineEdit:disabled {{ color: {sk.GRAU}; }}
         """)
         self.layout = QVBoxLayout(self)
@@ -993,6 +1075,13 @@ class FormularDialog(QDialog):
         self.status.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.beschreiben(self.status, "Meldungen", "Ergebnis der letzten Aktion.")
 
+    def hilfe(self):
+        meldungsdialog(self, "Tastaturhilfe",
+                       "Tab und Umschalt+Tab wechseln den Fokus. Eingabe und Leertaste lösen Knöpfe aus. "
+                       "Mit den Pfeiltasten wählst du Listeneinträge. Alt plus unterstrichener Buchstabe "
+                       "springt zum beschrifteten Feld. Umschalt+F10 oder die Menütaste öffnet "
+                       "das Kontextmenü in Textfeldern. Esc schließt den Dialog.")
+
     @staticmethod
     def beschreiben(widget, name, beschreibung):
         widget.setAccessibleName(name)
@@ -1003,6 +1092,8 @@ class FormularDialog(QDialog):
         label = QLabel(text)
         label.setBuddy(feld)
         self.beschreiben(feld, text.rstrip(":").replace("&", ""), beschreibung)
+        if isinstance(feld, (QLineEdit, QTextEdit)):
+            textmenue_tasten(feld)
         return label
 
     def knopf(self, text, name, beschreibung, aktion, bg, fg="#000000"):
@@ -1458,6 +1549,9 @@ class EinstellungenDialog(FormularDialog):
         self.intervall.setValue(cfg.get("intervall", 30))
         zeile.addWidget(self.label("Auto-Prüf-&Intervall:", self.intervall,
                                    "Minuten zwischen zwei automatischen Prüfungen."))
+        editor = self.intervall.lineEdit()
+        editor.setAccessibleName(self.intervall.accessibleName())
+        textmenue_tasten(editor, self.intervall)
         zeile.addWidget(self.intervall)
         zeile.addWidget(QLabel("Minuten"))
         zeile.addStretch()
@@ -1467,6 +1561,11 @@ class EinstellungenDialog(FormularDialog):
         self.layout.addWidget(self.label("&Konten:", self.liste, "Gespeicherte E-Mail-Konten."))
         self.layout.addWidget(self.liste, 1)
         self.liste.itemDoubleClicked.connect(self.bearbeiten)
+        for taste in ("Return", "Enter"):
+            shortcut = QShortcut(QKeySequence(taste), self.liste)
+            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(self.bearbeiten)
         self.liste_laden()
         self.tray = self.beschreiben(QCheckBox("Symbol im Infobereich anzeigen"), "Symbol im Infobereich anzeigen",
                                       "Zeigt ein zusätzliches Symbol zum Öffnen des Fensters.")
@@ -1474,7 +1573,9 @@ class EinstellungenDialog(FormularDialog):
         self.layout.addWidget(self.tray)
         self.autostart = None
         if sys.platform == "win32" and getattr(sys, "frozen", False):
-            self.autostart = QCheckBox("Bei der Windows-Anmeldung starten")
+            self.autostart = self.beschreiben(
+                QCheckBox("Bei der Windows-Anmeldung starten"), "Bei der Windows-Anmeldung starten",
+                "Startet Spam-Killer bei der Windows-Anmeldung.")
             self.layout.addWidget(self.autostart)
             try:
                 self.autostart.setChecked(laufzeit.autostart_aktiv())
@@ -1500,9 +1601,9 @@ class EinstellungenDialog(FormularDialog):
         zeile.addWidget(self.sichern)
         self.layout.addLayout(zeile)
         self.layout.addWidget(self.beenden, alignment=A.AlignLeft)
-        self.fertig_bauen([self.intervall, self.liste, self.hinzufuegen, self.aendern,
-                           self.entfernen, self.tray, *([self.autostart] if self.autostart else []),
-                           self.sichern, self.beenden], self.sichern)
+        self.fertig_bauen([self.intervall, self.liste, self.tray,
+                           *([self.autostart] if self.autostart else []), self.hinzufuegen,
+                           self.aendern, self.entfernen, self.sichern, self.beenden], self.sichern)
 
     def liste_laden(self, auswahl=-1):
         self.liste.clear()
@@ -1543,7 +1644,7 @@ class EinstellungenDialog(FormularDialog):
 
         dialog = KontoDialog(self, konto, idx % len(sk.KONTO_FARBEN), speichern,
                              self.auftraege, self.ansage)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        if dialog_ausfuehren(dialog) == QDialog.DialogCode.Accepted:
             self.status.setText(dialog.status.text())
         dialog.deleteLater()
 
@@ -1575,24 +1676,7 @@ class EinstellungenDialog(FormularDialog):
 
 
 def bestaetigen(parent, titel, text):
-    frage = QMessageBox(QMessageBox.Icon.Question, titel, text,
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, parent)
-    frage.setTextFormat(Qt.TextFormat.PlainText)
-    frage.setAccessibleName(titel)
-    frage.setAccessibleDescription(text)
-    for standard, name, beschreibung in (
-            (QMessageBox.StandardButton.Yes, "Ja", "Die Aktion bestätigen."),
-            (QMessageBox.StandardButton.No, "Nein", "Die Aktion abbrechen.")):
-        knopf = frage.button(standard)
-        knopf.setText(name)
-        FormularDialog.beschreiben(knopf, name, beschreibung)
-        knopf.setStyleSheet(f"QPushButton:focus {{ border: 2px solid {sk.BG3}; }}")
-    frage.setDefaultButton(QMessageBox.StandardButton.No)
-    frage.setEscapeButton(QMessageBox.StandardButton.No)
-    nein = frage.button(QMessageBox.StandardButton.No)
-    nein.setFocus()
-    QTimer.singleShot(0, nein.setFocus)
-    return frage.exec() == QMessageBox.StandardButton.Yes
+    return meldungsdialog(parent, titel, text, frage=True)
 
 
 class Controller(sk.App):
@@ -1699,8 +1783,18 @@ class Controller(sk.App):
             self.tray = QSystemTrayIcon(QIcon(bild), self.haupt)
             self.tray.setToolTip("Spam-Killer – Fenster öffnen")
             self.tray.activated.connect(self.tray_aktiviert)
+            menue = QMenu(self.haupt)
+            menue.setAccessibleName("Spam-Killer")
+            menue.addAction("&Fenster öffnen", self.fenster_zeigen)
+            self.tray_stopp = menue.addAction("&Stoppen", self._stoppen)
+            menue.addAction("&Programm ganz beenden", self._beenden_fragen)
+            menue.aboutToShow.connect(self.tray_status_aktualisieren)
+            self.tray.setContextMenu(menue)
         if self.tray is not None:
             self.tray.show()
+
+    def tray_status_aktualisieren(self):
+        self.tray_stopp.setEnabled(self.laeuft and not self.stop_ev.is_set())
 
     def tray_aktiviert(self, grund):
         if grund in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
@@ -1717,16 +1811,22 @@ class Controller(sk.App):
                 dialog = ProtokollDialog(self.haupt, self._einmal_pruefen, *gemeinsam)
             else:
                 dialog = SpamlistenDialog(self.haupt, self.regeln, *gemeinsam)
+            dialog.finished.connect(partial(self.werkzeug_geschlossen, name))
             self.dialoge[name] = dialog
         dialog = self.dialoge[name]
         dialog.showNormal()
         dialog.raise_()
         dialog.activateWindow()
 
+    def werkzeug_geschlossen(self, name, _ergebnis):
+        if self.haupt.isVisible():
+            self.haupt.activateWindow()
+            self.haupt.kacheln[name].setFocus(Qt.FocusReason.OtherFocusReason)
+
     def _einstellungen(self):
         dialog = EinstellungenDialog(self.haupt, self.cfg, self.auftraege,
                                        self._beenden_fragen, self.haupt.ansage)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        if dialog_ausfuehren(dialog) == QDialog.DialogCode.Accepted:
             self.haupt.meldung(dialog.status.text(), sprechen=False)
             self.tray_aktualisieren()
             self.starten_bei_bedarf()
@@ -1803,7 +1903,9 @@ class Controller(sk.App):
 
     def postfach_geschlossen(self, *_):
         self.postfach = None
-        self.haupt.kacheln["postfach"].setFocus()
+        if self.haupt.isVisible():
+            self.haupt.activateWindow()
+            self.haupt.kacheln["postfach"].setFocus()
 
     def herunterfahren(self):
         if self._heruntergefahren:

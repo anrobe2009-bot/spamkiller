@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <?ifndef SpamkillerVersion ?>
-  <?define SpamkillerVersion = "1.0.0" ?>
+  <?define SpamkillerVersion = "0.1.1" ?>
 <?endif ?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Spamkiller" Manufacturer="Spamkiller" Version="$(var.SpamkillerVersion)" Language="1031"

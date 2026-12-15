@@ -4,6 +4,14 @@
 
 Spamkiller prüft mehrere E-Mail-Postfächer per IMAP auf Spam. In der Oberfläche kannst du übersehene Nachrichten markieren und die Spamregeln bearbeiten.
 
+## Neu in 0.1.1
+
+Wir haben die Tastaturbedienung der Qt-Fassung nach DIN EN 301 549 und WCAG 2.2 (Stufe AA) überarbeitet. Alt-Kürzel führen zu Kacheln und Formularfeldern. F1 öffnet die Hilfe. Umschalt+F10 oder die Menütaste öffnet das Kontextmenü in Textfeldern.
+
+Nach dem Schließen eines Dialogs kehrt der Fokus zum auslösenden Element zurück. Auch eine leere Mailtabelle zeigt einen Fokusrahmen. Das Tray-Menü wurde überarbeitet. Enter öffnet den Kontoeditor nur, wenn die Kontenliste den Fokus hat.
+
+Wir haben die Änderungen selbst mit KI-Unterstützung und automatisierten Tests geprüft. Tests mit NVDA oder Orca stehen noch aus. Rückmeldungen sind willkommen! Einzelheiten stehen im [Prüfbericht zur Tastaturbedienung](BARRIEREFREIHEIT.md).
+
 ## Installation Linux
 
 Entpacke das Linux-Archiv, installiere die Abhängigkeiten und öffne `./spamkiller`. Die Schritte stehen in der [Linux-Installationsanleitung](linux/INSTALL.md).

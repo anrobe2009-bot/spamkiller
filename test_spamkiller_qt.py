@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtCore import QRect, Qt, QTimer
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMessageBox
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMenu, QMessageBox, QSystemTrayIcon
 except ModuleNotFoundError as e:
     if e.name != "PySide6":
         raise
@@ -89,12 +89,12 @@ class TestAnsage(unittest.TestCase):
             prozess.assert_not_called()
 
 
-def abwarten(bedingung, sekunden=3):
+def abwarten(bedingung, sekunden=3, *, ereignis="Qt-Ereignis"):
     ende = time.monotonic() + sekunden
     while not bedingung() and time.monotonic() < ende:
         QTest.qWait(10)
     if not bedingung():
-        raise AssertionError("Qt-Ereignis ist ausgeblieben")
+        raise AssertionError(f"{ereignis} ist ausgeblieben")
 
 
 def zeigen(fenster):
@@ -159,7 +159,11 @@ class TestQt(unittest.TestCase):
         for index, widget in enumerate(folge):
             self.assertIs(self.app.focusWidget(), widget)
             QTest.keyClick(widget, Qt.Key.Key_Tab)
-            self.assertIs(self.app.focusWidget(), folge[(index + 1) % len(folge)])
+            nachher = folge[(index + 1) % len(folge)]
+            self.assertIs(self.app.focusWidget(), nachher)
+            QTest.keyClick(nachher, Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
+            self.assertIs(self.app.focusWidget(), widget)
+            QTest.keyClick(widget, Qt.Key.Key_Tab)
 
     def test_einstellungen_felder_tabfolge_speichern_und_abbrechen(self):
         cfg = {"konten": [{"email": "test@example.invalid", "name": "Test"}], "intervall": 30}
@@ -177,8 +181,8 @@ class TestQt(unittest.TestCase):
         self.assertEqual(dialog.liste.count(), 1)
         self.assertEqual(dialog.intervall.value(), 30)
         self.pruefe_formular(
-            dialog, [dialog.intervall, dialog.liste, dialog.hinzufuegen, dialog.aendern,
-                     dialog.entfernen, dialog.tray, dialog.sichern, dialog.beenden, dialog.status],
+            dialog, [dialog.intervall, dialog.liste, dialog.tray, dialog.hinzufuegen,
+                     dialog.aendern, dialog.entfernen, dialog.sichern, dialog.beenden, dialog.status],
             [dialog.intervall, dialog.liste])
         self.assertFalse(dialog.tray.isChecked())
         dialog.tray.setChecked(True)
@@ -373,15 +377,21 @@ class TestQt(unittest.TestCase):
             controller = Controller(Mock(), self.ansage)
             self.fenster.append(controller.haupt)
             controller.timer.stop()
+            zeigen(controller.haupt)
             with patch.object(sk, "_zaehler", hilfen.Zaehler(sk.ZAEHLER_DATEI)):
                 for name, klasse in (("whitelist", EintraegeDialog), ("keywords", EintraegeDialog),
                                      ("protokoll", ProtokollDialog), ("liste", SpamlistenDialog)):
-                    controller.haupt.kacheln[name].click()
+                    knopf = controller.haupt.kacheln[name]
+                    knopf.setFocus()
+                    QTest.keyClick(knopf, Qt.Key.Key_Return)
                     dialog = controller.dialoge[name]
                     self.assertIsInstance(dialog, klasse)
                     self.assertTrue(dialog.isVisible())
+                    abwarten(dialog.isActiveWindow, ereignis=f"Aktivierung des Dialogs {name}")
                     QTest.keyClick(dialog, Qt.Key.Key_Escape)
                     self.assertFalse(dialog.isVisible())
+                    abwarten(lambda: self.app.focusWidget() is knopf,
+                             ereignis=f"Fokusrückkehr zur Kachel {name}")
 
     def test_tab_kette_namen_und_ausloesen(self):
         fenster, controller = self.hauptfenster()
@@ -432,15 +442,15 @@ class TestQt(unittest.TestCase):
             code = ("import spamkiller as sk; import spamkiller_qt as qt; "
                     f"vars(sk).update({pfade!r}); qt.hilfen.zeige_anfordern = lambda _: False; "
                     "raise SystemExit(qt.starten(['--qt']))")
-            pythonpfade = [str(Path(__file__).resolve().parent)]
-            if os.environ.get("PYTHONPATH"):
-                pythonpfade.append(os.environ["PYTHONPATH"])
+            projekt = str(Path(__file__).resolve().parent)
+            pythonpfad = os.environ.get("PYTHONPATH")
+            umgebung = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, (projekt, pythonpfad))))
             with subprocess.Popen([sys.executable, "-B", "-c", code], cwd=self.tmp,
-                                  env=dict(os.environ, PYTHONPATH=os.pathsep.join(pythonpfade))) as kind:
+                                  env=umgebung) as kind:
                 try:
                     abwarten(lambda: kind.poll() is not None)
                     self.assertEqual(kind.returncode, 0)
-                    abwarten(haupt.isVisible)
+                    abwarten(haupt.isVisible, ereignis="Anzeige nach dem zweiten Start")
                 finally:
                     if kind.poll() is None:
                         kind.kill()
@@ -475,6 +485,7 @@ class TestQt(unittest.TestCase):
     def test_programm_ganz_beenden_nur_nach_bestaetigung(self):
         controller = Controller(Mock(), self.ansage)
         self.fenster.append(controller.haupt)
+        controller.timer.stop()
 
         def aufraeumen():
             # tearDown hat das Hauptfenster und seine Timer bereits gelöscht.
@@ -489,6 +500,7 @@ class TestQt(unittest.TestCase):
         self.addCleanup(aufraeumen)
         dialog = EinstellungenDialog(controller.haupt, controller.cfg, self.auftraege,
                                        controller._beenden_fragen, self.ansage)
+        dialog.setModal(True)
         self.fenster.append(dialog)
         zeigen(controller.haupt)
         zeigen(dialog)
@@ -497,27 +509,179 @@ class TestQt(unittest.TestCase):
 
         def antworten(ja):
             frage = self.app.activeModalWidget()
-            if isinstance(frage, QMessageBox):
+            if isinstance(frage, QMessageBox) and frage.isActiveWindow():
+                antwort_timer.stop()
                 fokus = frage.focusWidget()
                 beobachtet.append((frage.accessibleName(), frage.defaultButton().accessibleName(),
                                    fokus.accessibleName() if fokus else None))
                 if ja:
-                    frage.button(QMessageBox.StandardButton.Yes).click()
+                    ja_knopf = frage.button(QMessageBox.StandardButton.Yes)
+                    ja_knopf.setFocus()
+                    beobachtet.append(frage.focusWidget() is ja_knopf)
+                    QTest.keyClick(ja_knopf, Qt.Key.Key_Space)
                 else:
                     QTest.keyClick(frage, Qt.Key.Key_Escape)
+                    beobachtet.append(not frage.isVisible())
 
         with patch.object(QApplication, "quit") as quit_app, patch.object(hilfen, "im_dienst", return_value=False):
             for ja in (False, True):
+                beobachtet.clear()
+                dialog.beenden.setFocus()
+                abwarten(lambda: self.app.focusWidget() is dialog.beenden,
+                         ereignis="Fokus auf Programm ganz beenden")
                 sicherung = QTimer(dialog)
                 sicherung.setSingleShot(True)
                 sicherung.timeout.connect(
-                    lambda: self.app.activeModalWidget() and self.app.activeModalWidget().reject())
-                sicherung.start(1000)
-                QTimer.singleShot(0, lambda ja=ja: antworten(ja))
-                dialog.beenden.click()
-                sicherung.stop()
+                    lambda: isinstance(self.app.activeModalWidget(), QMessageBox)
+                    and self.app.activeModalWidget().reject())
+                antwort_timer = QTimer(dialog)
+                antwort_timer.timeout.connect(lambda ja=ja: antworten(ja))
+                sicherung.start(3000)
+                antwort_timer.start(10)
+                try:
+                    QTest.keyClick(dialog.beenden, Qt.Key.Key_Return)
+                finally:
+                    antwort_timer.stop()
+                    sicherung.stop()
+                self.assertEqual(beobachtet[0:1], [("Spam-Killer beenden?", "Nein", "Nein")])
+                self.assertEqual(beobachtet[1:], [True])
                 self.assertEqual(quit_app.call_count, int(ja))
-        self.assertEqual(beobachtet, [("Spam-Killer beenden?", "Nein", "Nein")] * 2)
+                abwarten(lambda: self.app.focusWidget() is dialog.beenden,
+                         ereignis="Fokusrückkehr zur Beenden-Schaltfläche")
+
+    def test_kacheln_mit_pfeilen_alt_und_aktivierungstasten(self):
+        fenster, controller = self.hauptfenster()
+        QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Right)
+        self.assertIs(self.app.focusWidget(), fenster.kacheln["protokoll"])
+        QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Down)
+        self.assertIs(self.app.focusWidget(), fenster.kacheln["keywords"])
+        for name, buchstabe in fenster.mnemonik.items():
+            with self.subTest(kachel=name):
+                controller.aktion.reset_mock()
+                QTest.keyClick(self.app.focusWidget(), getattr(Qt.Key, f"Key_{buchstabe}"),
+                               Qt.KeyboardModifier.AltModifier)
+                self.assertIs(self.app.focusWidget(), fenster.kacheln[name])
+                controller.aktion.assert_called_once_with(name)
+                for taste in (Qt.Key.Key_Return, Qt.Key.Key_Space):
+                    controller.aktion.reset_mock()
+                    QTest.keyClick(self.app.focusWidget(), taste)
+                    controller.aktion.assert_called_once_with(name)
+
+    def test_textmenue_mit_umschalt_f10_und_menutaste(self):
+        dialog = EintraegeDialog(None, {"keywords": ["Beispiel"]}, "keywords",
+                                 self.auftraege, self.ansage)
+        self.fenster.append(dialog)
+        zeigen(dialog)
+        feld = dialog.eingabe
+        feld.setText("Test")
+        feld.setFocus()
+
+        def menue_schliessen():
+            menue = self.app.activePopupWidget()
+            if isinstance(menue, QMenu):
+                beobachtet.append(menue.isVisible())
+                QTest.keyClick(menue, Qt.Key.Key_Escape)
+
+        for taste, mod in ((Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier),
+                           (Qt.Key.Key_Menu, Qt.KeyboardModifier.NoModifier)):
+            with self.subTest(taste=taste):
+                beobachtet = []
+                timer = QTimer(dialog)
+                timer.timeout.connect(menue_schliessen)
+                timer.start(10)
+                try:
+                    QTest.keyClick(feld, taste, mod)
+                    abwarten(lambda: beobachtet, ereignis="Öffnen des Text-Kontextmenüs")
+                finally:
+                    timer.stop()
+                self.assertEqual(beobachtet, [True])
+                abwarten(lambda: self.app.focusWidget() is feld,
+                         ereignis="Fokusrückkehr zum Textfeld")
+                self.assertTrue(dialog.isVisible())
+
+    def test_kontoliste_eingabe_und_formularhilfe_mit_fokusrueckkehr(self):
+        cfg = {"konten": [{"email": "test@example.invalid", "name": "Test"}]}
+        dialog = EinstellungenDialog(None, cfg, self.auftraege, Mock(), self.ansage)
+        self.fenster.append(dialog)
+        zeigen(dialog)
+        QTest.keyClick(dialog.intervall, Qt.Key.Key_K, Qt.KeyboardModifier.AltModifier)
+        self.assertIs(self.app.focusWidget(), dialog.liste)
+        dialog.liste.setCurrentRow(0)
+        beobachtet = []
+        timer = QTimer(dialog)
+        sicherung = QTimer(dialog)
+        sicherung.setSingleShot(True)
+
+        def abbrechen():
+            modal = self.app.activeModalWidget()
+            if modal is not None and modal.parentWidget() is dialog and modal.isActiveWindow():
+                timer.stop()
+                titel = modal.accessibleName()
+                QTest.keyClick(modal, Qt.Key.Key_Escape)
+                beobachtet.append((titel, not modal.isVisible()))
+
+        def notabbruch():
+            modal = self.app.activeModalWidget()
+            if modal is not None and modal.parentWidget() is dialog:
+                modal.reject()
+
+        timer.timeout.connect(abbrechen)
+        sicherung.timeout.connect(notabbruch)
+        for taste, titel in ((Qt.Key.Key_Return, "Konto bearbeiten"), (Qt.Key.Key_F1, "Tastaturhilfe")):
+            with self.subTest(taste=taste):
+                beobachtet.clear()
+                timer.start(10)
+                sicherung.start(3000)
+                try:
+                    QTest.keyClick(dialog.liste, taste)
+                finally:
+                    timer.stop()
+                    sicherung.stop()
+                self.assertEqual(beobachtet, [(titel, True)])
+                abwarten(lambda: self.app.focusWidget() is dialog.liste,
+                         ereignis=f"Fokusrückkehr nach {titel}")
+
+    def test_tray_menue_stoppen_und_beenden_per_tastatur(self):
+        controller = Controller(Mock(), self.ansage)
+        self.fenster.append(controller.haupt)
+        controller.timer.stop()
+        controller.cfg["qt_tray"] = True
+        with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True), \
+                patch.object(controller, "_beenden_fragen") as beenden:
+            controller.tray_aktualisieren()
+            menue = controller.tray.contextMenu()
+            oeffnen, stopp, ende = menue.actions()
+            self.assertTrue(menue.accessibleName())
+            controller.tray_status_aktualisieren()
+            self.assertFalse(stopp.isEnabled())
+            controller.laeuft = True
+            menue.popup(controller.haupt.pos())
+            self.app.processEvents()
+            self.assertTrue(stopp.isEnabled())
+            menue.setActiveAction(oeffnen)
+            QTest.keyClick(menue, Qt.Key.Key_Down)
+            self.assertIs(menue.activeAction(), stopp)
+            QTest.keyClick(menue, Qt.Key.Key_Return)
+            self.assertTrue(controller.stop_ev.is_set())
+            menue.popup(controller.haupt.pos())
+            menue.setActiveAction(ende)
+            QTest.keyClick(menue, Qt.Key.Key_Return)
+            beenden.assert_called_once_with()
+            controller.tray.hide()
+
+    def test_leere_mailtabelle_hat_fokusrahmen_und_tab_ausgang(self):
+        fenster = self.postfach()
+        fenster.modell.laden([])
+        tabelle = fenster.tabelle
+        tabelle.setFocus()
+        self.app.processEvents()
+        mit_fokus = tabelle.viewport().grab().toImage()
+        QTest.keyClick(tabelle, Qt.Key.Key_Tab)
+        self.assertEqual(self.app.focusWidget().accessibleName(), "Alle markieren")
+        ohne_fokus = tabelle.viewport().grab().toImage()
+        self.assertNotEqual(mit_fokus, ohne_fokus)
+        QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
+        self.assertIs(self.app.focusWidget(), tabelle)
 
     def test_hilfe_f1_und_zoom(self):
         fenster, _ = self.hauptfenster()
