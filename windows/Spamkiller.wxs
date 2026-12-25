@@ -1,17 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <?ifndef SpamkillerVersion ?>
-  <?define SpamkillerVersion = "0.1.1" ?>
+  <?define SpamkillerVersion = "0.2.2" ?>
 <?endif ?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Spamkiller" Manufacturer="Spamkiller" Version="$(var.SpamkillerVersion)" Language="1031"
            Scope="perUser" UpgradeCode="F0620B71-F620-436C-8E0C-984FDF0B394D">
+    <MajorUpgrade DowngradeErrorMessage="Eine neuere Fassung von Spamkiller ist bereits installiert." />
     <MediaTemplate EmbedCab="yes" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="SPAMKILLER_AUTOSTART" Secure="yes" />
+    <!-- Nur echte Deinstallation: beim Upgrade (UPGRADINGPRODUCTCODE) läuft nichts davon.
+         Ohne Oberfläche (UILevel 2) wird nur beendet, nie gelöscht. -->
+    <Binary Id="Entfernen" SourceFile="$(var.EntfernenExe)" />
+    <CustomAction Id="Fragen" BinaryRef="Entfernen" Return="ignore"
+                  ExeCommand="frage &quot;[InstallOrdner].&quot;" />
+    <CustomAction Id="Stoppen" BinaryRef="Entfernen" Return="ignore"
+                  ExeCommand="stoppen &quot;[InstallOrdner].&quot;" />
+    <CustomAction Id="Loeschen" BinaryRef="Entfernen" Return="ignore" ExeCommand="loeschen" />
+    <InstallExecuteSequence>
+      <Custom Action="Fragen" Before="InstallValidate"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND UILevel &gt; 2" />
+      <Custom Action="Stoppen" Before="InstallValidate"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND UILevel &lt;= 2" />
+      <Custom Action="Loeschen" After="InstallFinalize"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND UILevel &gt; 2" />
+    </InstallExecuteSequence>
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="InstallOrdner" Name="Spamkiller">
         <Component Id="Programm" Guid="A119C405-32FF-4AF3-839A-D2B6D377D004">
           <File Id="Exe" Source="$(var.SpamkillerExe)" />
+          <File Id="EntfernenDatei" Name="entfernen.exe" Source="$(var.EntfernenExe)" />
           <RegistryValue Root="HKCU" Key="Software\Spamkiller\Installer" Name="Programm"
                          Type="integer" Value="1" KeyPath="yes" />
           <RemoveFolder Id="InstallOrdnerEntfernen" On="uninstall" />
@@ -37,10 +55,24 @@
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="StartmenueOrdner" Name="Spamkiller">
+        <Component Id="StartmenueSymbole" Guid="7B1E5C2A-9D64-4E0B-A3F8-1C5A2E7D9B46">
+          <Shortcut Id="StartmenueLink" Name="Spamkiller" Target="[#Exe]" Arguments="--qt"
+                    WorkingDirectory="InstallOrdner" />
+          <Shortcut Id="DeinstallierenLink" Name="Spamkiller deinstallieren"
+                    Target="[#EntfernenDatei]" Arguments="start [ProductCode]" />
+          <RemoveFolder Id="StartmenueOrdnerEntfernen" On="uninstall" />
+          <RegistryValue Root="HKCU" Key="Software\Spamkiller\Installer" Name="Startmenue"
+                         Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
     <Feature Id="Spamkiller" Title="Spamkiller" Level="1">
       <ComponentRef Id="Programm" />
       <ComponentRef Id="DesktopSymbol" />
       <ComponentRef Id="AutostartSymbol" />
+      <ComponentRef Id="StartmenueSymbole" />
     </Feature>
     <UI>
       <TextStyle Id="Standard" FaceName="Segoe UI" Size="10" />
@@ -48,7 +80,7 @@
       <Dialog Id="Installation" Width="360" Height="155" Title="Spamkiller installieren">
         <Control Id="Einleitung" Type="Text" X="16" Y="16" Width="328" Height="40"
                  TabSkip="yes"
-                 Text="Spamkiller wird für Ihr Windows-Konto installiert. Auf dem Desktop wird eine Verknüpfung angelegt." />
+                 Text="Spamkiller wird für Ihr Windows-Konto installiert. Verknüpfungen entstehen auf dem Desktop und im Startmenü." />
         <Control Id="Autostart" Type="CheckBox" X="16" Y="72" Width="328" Height="18"
                  Property="SPAMKILLER_AUTOSTART" CheckBoxValue="1"
                  Text="Bei der Windows-&amp;Anmeldung starten" />

@@ -3,9 +3,10 @@ import re
 from pathlib import Path
 
 PAKETQUELLEN = (
-    "exe_bauen.py", "spamkiller.py", "spamkiller_qt.py", "spamkiller_ansage.py",
-    "spamkiller_kern.py", "programm_hilfen.py", "passwort_krypto.py", "windows/laufzeit.py",
-    "windows/Spamkiller.wxs",
+    "exe_bauen.py", "spamkiller.py", "spamkiller_qt.py", "spamkiller_ansage.py", "hausmenue.py",
+    "spamkiller_kern.py", "programm_hilfen.py", "windows/laufzeit.py",
+    "passwort_krypto.py", "mail_anzeige.py",
+    "windows/Spamkiller.wxs", "windows/entfernen.cs",
 )
 
 MUSTER = re.compile(

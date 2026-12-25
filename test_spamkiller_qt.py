@@ -47,7 +47,7 @@ class ImapErsatz:
     def mails_laden(self):
         return list(self.mails)
 
-    def loeschen(self, ids):
+    def loeschen(self, ids, uidvalidity):
         return len(ids)
 
 
@@ -68,25 +68,27 @@ def postfach(auftraege, ansage):
 
 
 class TestAnsage(unittest.TestCase):
-    def test_reihenfolge_ausnahme_rueckfall_und_deduplizierung(self):
-        nvda = Mock(side_effect=[OSError("DLL fehlt"), True])
-        sapi = Mock(return_value=True)
-        ansage = spamkiller_ansage.Ansage([nvda, sapi])
+    def test_weiterleitung_ohne_wiederholung(self):
+        senden = Mock(side_effect=[OSError("DLL fehlt"), True])
+        ansage = spamkiller_ansage.Ansage(senden)
         ansage.melden("Test\n  eins")
         ansage.melden("Test eins")
         ansage.melden("Test zwei")
-        ansage.warteschlange.join()
-        self.assertEqual([call.args for call in nvda.call_args_list], [("Test eins",), ("Test zwei",)])
-        sapi.assert_called_once_with("Test eins")
+        self.assertEqual([call.args for call in senden.call_args_list], [("Test eins",), ("Test zwei",)])
 
-    def test_linux_ohne_backend(self):
+    def test_ohne_windows_stumm(self):
         with patch.object(spamkiller_ansage.platform, "system", return_value="Linux"), \
-                patch.object(spamkiller_ansage.shutil, "which", return_value=None), \
-                patch.object(spamkiller_ansage.subprocess, "run") as prozess:
-            ansage = spamkiller_ansage.Ansage()
-            ansage.melden("Test")
-            ansage.warteschlange.join()
+                patch.object(subprocess, "Popen") as prozess:
+            self.assertFalse(spamkiller_ansage._nvda("Test"))
+            spamkiller_ansage.Ansage().melden("Test")
             prozess.assert_not_called()
+
+    def test_gesperrt_bleibt_stumm(self):
+        senden = Mock()
+        ansage = spamkiller_ansage.Ansage(senden)
+        ansage.erlaubt = lambda: False
+        ansage.melden("Test")
+        senden.assert_not_called()
 
 
 def abwarten(bedingung, sekunden=3, *, ereignis="Qt-Ereignis"):
@@ -165,47 +167,92 @@ class TestQt(unittest.TestCase):
             self.assertIs(self.app.focusWidget(), widget)
             QTest.keyClick(widget, Qt.Key.Key_Tab)
 
-    def test_einstellungen_felder_tabfolge_speichern_und_abbrechen(self):
-        cfg = {"konten": [{"email": "test@example.invalid", "name": "Test"}], "intervall": 30}
+    def einstellungen(self, cfg):
         self.assertTrue(sk.config_speichern(cfg))
-        datei = Path(sk.CONFIG_DATEI)
-        vorher = datei.read_bytes()
+        dialog = EinstellungenDialog(None, cfg, self.auftraege, Mock(), self.ansage)
+        self.fenster.append(dialog)
+        zeigen(dialog)
+        return dialog
 
-        def oeffnen():
-            dialog = EinstellungenDialog(None, cfg, self.auftraege, Mock(), self.ansage)
-            self.fenster.append(dialog)
-            zeigen(dialog)
-            return dialog
+    def test_einstellungen_reiter_tabfolge_und_tastatur(self):
+        dialog = self.einstellungen(
+            {"konten": [{"email": "test@example.invalid", "name": "Test"}], "intervall": 30})
+        leiste = dialog.reiter.tabBar()
+        self.assertEqual([dialog.reiter.tabText(i) for i in range(dialog.reiter.count())],
+                         ["Allgemein", "Konten", "Erweitert"])
+        self.assertEqual([leiste.accessibleTabName(i) for i in range(3)],
+                         ["Allgemein", "Konten", "Erweitert"])
+        self.assertFalse(dialog.reiter.tabIcon(1).pixmap(16, 16).isNull())
+        self.assertIs(self.app.focusWidget(), leiste)
+        for index, mitte in enumerate((
+                [dialog.intervall],
+                [dialog.liste, dialog.hinzufuegen, dialog.aendern, dialog.entfernen],
+                [dialog.pfad, dialog.beenden])):
+            with self.subTest(reiter=index):
+                dialog.reiter.setCurrentIndex(index)
+                self.pruefe_formular(dialog, [leiste, *mitte, dialog.status, dialog.schliessen], [])
+        dialog.reiter.setCurrentIndex(0)
+        for erwartet, taste, mod in (
+                (1, Qt.Key.Key_Tab, Qt.KeyboardModifier.ControlModifier),
+                (2, Qt.Key.Key_Tab, Qt.KeyboardModifier.ControlModifier),
+                (1, Qt.Key.Key_Backtab,
+                 Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)):
+            QTest.keyClick(self.app.focusWidget(), taste, mod)
+            self.assertEqual(dialog.reiter.currentIndex(), erwartet)
+        QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Escape)
+        self.assertFalse(dialog.isVisible())
+        self.assertEqual(dialog.result(), 0)
 
-        dialog = oeffnen()
-        self.assertEqual(dialog.liste.count(), 1)
-        self.assertEqual(dialog.intervall.value(), 30)
-        self.pruefe_formular(
-            dialog, [dialog.intervall, dialog.liste, dialog.tray, dialog.hinzufuegen,
-                     dialog.aendern, dialog.entfernen, dialog.sichern, dialog.beenden, dialog.status],
-            [dialog.intervall, dialog.liste])
-        self.assertFalse(dialog.tray.isChecked())
-        dialog.tray.setChecked(True)
+    def test_einstellungen_gelten_sofort(self):
+        cfg = {"konten": [{"email": "test@example.invalid", "name": "Test"}], "intervall": 30}
+        dialog = self.einstellungen(cfg)
+        dialog.intervall.setFocus()
+        QTest.keyClick(dialog.intervall, Qt.Key.Key_Up)
+        self.assertEqual(sk.config_laden()["intervall"], 31)
+        self.ansage.assert_called_with("Einstellungen gespeichert.")
+        QTest.keyClick(dialog.intervall, Qt.Key.Key_Return)
+        self.assertTrue(dialog.isVisible())
+        dialog.zu_den_konten()
         dialog.liste.setCurrentRow(0)
+        with patch("spamkiller_qt.bestaetigen", return_value=False):
+            dialog.entfernen.click()
+        self.assertEqual(len(sk.config_laden()["konten"]), 1)
         with patch("spamkiller_qt.bestaetigen", return_value=True):
             dialog.entfernen.click()
-        self.assertEqual(dialog.liste.count(), 0)
-        dialog.intervall.setValue(45)
-        QTest.keyClick(dialog.intervall, Qt.Key.Key_Escape)
-        self.assertFalse(dialog.isVisible())
-        self.assertEqual(datei.read_bytes(), vorher)
-        self.assertEqual(cfg["intervall"], 30)
-        self.assertEqual(len(cfg["konten"]), 1)
+        self.assertEqual(sk.config_laden()["konten"], [])
+        dialog.schliessen.click()
+        self.assertEqual(dialog.result(), 1)
 
-        dialog = oeffnen()
-        self.assertFalse(dialog.tray.isChecked())
-        dialog.tray.setChecked(True)
-        dialog.intervall.setValue(45)
-        QTest.keyClick(dialog.intervall, Qt.Key.Key_Return)
-        self.assertFalse(dialog.isVisible())
+    def test_einstellungen_getippte_zahl_und_speicherfehler(self):
+        cfg = {"konten": [], "intervall": 30}
+        dialog = self.einstellungen(cfg)
+        with patch.object(sk, "config_speichern", return_value=False):
+            dialog.intervall.setValue(50)
+        self.assertEqual(cfg["intervall"], 30)
+        self.ansage.assert_called_with("Einstellungen konnten nicht gespeichert werden.")
+        dialog.intervall.lineEdit().selectAll()
+        QTest.keyClicks(dialog.intervall.lineEdit(), "45")
+        QTest.keyClick(dialog.intervall, Qt.Key.Key_Escape)
         self.assertEqual(sk.config_laden()["intervall"], 45)
-        self.assertTrue(sk.config_laden()["qt_tray"])
-        self.ansage.assert_called_with("Einstellungen gespeichert.")
+
+    def test_einstellungen_stil_skaliert_und_bleibt_im_fenster(self):
+        dialog = self.einstellungen({"konten": [], "intervall": 30})
+        self.assertEqual(dialog.styleSheet(), "")
+        for breite, hoehe, faktor in ((600, 480, 0.85), (820, 640, 1.0), (1500, 1200, 1.7)):
+            dialog.setMaximumSize(4000, 4000)
+            dialog.resize(breite, hoehe)
+            dialog.skalieren()
+            self.assertAlmostEqual(dialog.faktor, faktor, delta=0.03)
+            self.assertIn(f"font-size: {11 * dialog.faktor:.1f}pt", dialog.flaeche.styleSheet())
+        self.assertNotIn("@bilder@", dialog.flaeche.styleSheet())
+        dialog.zu_den_konten()
+        for breite in (600, 1400):
+            dialog.resize(breite, 640)
+            dialog.skalieren()
+            self.app.processEvents()
+            for knopf in (dialog.hinzufuegen, dialog.aendern, dialog.entfernen):
+                self.assertGreaterEqual(knopf.visibleRegion().boundingRect().height(),
+                                        knopf.fontMetrics().height())
 
     def test_kontoeditor_felder_tabfolge_speichern_und_abbrechen(self):
         cfg = {"konten": [], "intervall": 30}
@@ -367,7 +414,7 @@ class TestQt(unittest.TestCase):
             netz.return_value.__enter__.return_value.read.return_value = b"# Kommentar\nNEU.EXAMPLE\nalt.example"
             dialog.start.click()
             abwarten(lambda: not dialog.arbeitet)
-            self.assertEqual(dialog.status.text(), "✅ 2 Spam-Domains geladen!")
+            self.assertEqual(dialog.status.text(), "2 Spam-Domains geladen!")
             self.assertEqual(json.loads(Path(sk.REGELN_DATEI).read_text(encoding="utf-8"))["domains"],
                              ["alt.example", "neu.example"])
 
@@ -416,7 +463,6 @@ class TestQt(unittest.TestCase):
         QTest.keyClick(kette[0], Qt.Key.Key_Escape)
         controller.aktion.assert_called_with("beenden")
 
-    @unittest.skipIf(sys.platform == "win32", "Linux-Integrationstest für den verdeckten Start")
     def test_hintergrund_und_zweiter_start(self):
         controller_bauen = Controller
         controller = None
@@ -431,7 +477,6 @@ class TestQt(unittest.TestCase):
             haupt = controller.haupt
             self.assertFalse(self.app.quitOnLastWindowClosed())
             self.assertFalse(haupt.isVisible())
-            self.assertIsNone(controller.tray)
             self.assertTrue(controller.timer.isActive())
             controller.hinweis_timer.start(60_000)
 
@@ -476,7 +521,7 @@ class TestQt(unittest.TestCase):
 
         with patch.object(qt, "Controller", side_effect=bauen), \
                 patch.object(QApplication, "exec", staticmethod(pruefen)):
-            self.assertEqual(qt.starten(["--qt", "--versteckt"]), 0)
+            self.assertEqual(qt.starten(["--qt"]), 0)
         self.assertFalse(Path(sk.SPERR_DATEI).exists())
         self.assertTrue(controller.stop_ev.is_set())
         self.assertFalse(controller.timer.isActive())
@@ -504,6 +549,7 @@ class TestQt(unittest.TestCase):
         self.fenster.append(dialog)
         zeigen(controller.haupt)
         zeigen(dialog)
+        dialog.reiter.setCurrentIndex(2)
         self.assertEqual(dialog.beenden.accessibleName(), "Programm ganz beenden")
         beobachtet = []
 
@@ -604,7 +650,7 @@ class TestQt(unittest.TestCase):
         dialog = EinstellungenDialog(None, cfg, self.auftraege, Mock(), self.ansage)
         self.fenster.append(dialog)
         zeigen(dialog)
-        QTest.keyClick(dialog.intervall, Qt.Key.Key_K, Qt.KeyboardModifier.AltModifier)
+        QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_K, Qt.KeyboardModifier.AltModifier)
         self.assertIs(self.app.focusWidget(), dialog.liste)
         dialog.liste.setCurrentRow(0)
         beobachtet = []
@@ -641,29 +687,30 @@ class TestQt(unittest.TestCase):
                 abwarten(lambda: self.app.focusWidget() is dialog.liste,
                          ereignis=f"Fokusrückkehr nach {titel}")
 
-    def test_tray_menue_stoppen_und_beenden_per_tastatur(self):
+    def test_tray_dauerhaft_oeffnen_und_beenden(self):
         controller = Controller(Mock(), self.ansage)
         self.fenster.append(controller.haupt)
         controller.timer.stop()
-        controller.cfg["qt_tray"] = True
-        with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True), \
-                patch.object(controller, "_beenden_fragen") as beenden:
+        with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False):
+            controller.tray = None
             controller.tray_aktualisieren()
+            self.assertIsNone(controller.tray)
+        with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True), \
+                patch.object(controller, "_beenden_fragen") as beenden, \
+                patch.object(controller, "fenster_zeigen") as zeigen:
+            controller.aktualisieren()
+            self.assertTrue(controller.tray.isVisible())
+            self.assertEqual(controller.tray.toolTip(), "Spamkiller")
+            self.assertFalse(controller.tray.icon().isNull())
             menue = controller.tray.contextMenu()
-            oeffnen, stopp, ende = menue.actions()
-            self.assertTrue(menue.accessibleName())
-            controller.tray_status_aktualisieren()
-            self.assertFalse(stopp.isEnabled())
-            controller.laeuft = True
+            self.assertEqual(menue.accessibleName(), "Spamkiller")
+            self.assertEqual([a.text().replace("&", "") for a in menue.actions()], ["Öffnen", "Beenden"])
+            oeffnen, ende = menue.actions()
+            oeffnen.trigger()
+            controller.tray.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
+            self.assertEqual(zeigen.call_count, 2)
             menue.popup(controller.haupt.pos())
             self.app.processEvents()
-            self.assertTrue(stopp.isEnabled())
-            menue.setActiveAction(oeffnen)
-            QTest.keyClick(menue, Qt.Key.Key_Down)
-            self.assertIs(menue.activeAction(), stopp)
-            QTest.keyClick(menue, Qt.Key.Key_Return)
-            self.assertTrue(controller.stop_ev.is_set())
-            menue.popup(controller.haupt.pos())
             menue.setActiveAction(ende)
             QTest.keyClick(menue, Qt.Key.Key_Return)
             beenden.assert_called_once_with()
@@ -727,14 +774,14 @@ class TestQt(unittest.TestCase):
         self.assertEqual(index.row(), 0)
         text = index.data(rolle)
         for feld in (*[MAILS[0][key] for key in ("absender", "betreff", "datum")],
-                     "Whitelist", "nicht markiert"):
+                     "Whitelist", "nicht angehakt"):
             self.assertIn(feld, text)
         QTest.keyClick(tabelle, Qt.Key.Key_Space)
-        self.assertTrue(index.data(rolle).endswith(". markiert."))
+        self.assertTrue(index.data(rolle).endswith(". angehakt."))
         QTest.keyClick(tabelle, Qt.Key.Key_Down)
         self.assertIn("Einstufung: Spam", tabelle.currentIndex().data(rolle))
         QTest.keyClick(tabelle, Qt.Key.Key_End)
-        self.assertIn("Einstufung: unbekannt", tabelle.currentIndex().data(rolle))
+        self.assertNotIn("Einstufung", tabelle.currentIndex().data(rolle))
         QTest.keyClick(tabelle, Qt.Key.Key_Up)
         self.assertEqual(tabelle.currentIndex().row(), 1)
         QTest.keyClick(tabelle, Qt.Key.Key_Home)
@@ -751,8 +798,8 @@ class TestQt(unittest.TestCase):
         fenster = self.postfach()
         fenster.konto_buttons[0].setFocus()
         folge = ["Privat", "Verein", "ALLE AUSWAEHLEN", "E-Mails", "Alle markieren",
-                 "Keine markieren", "Lernen & Löschen", "Nur löschen", "Auf Whitelist",
-                 "Neu laden", "Schließen", "Meldungen"]
+                 "Keine markieren", "Anzeigen", "Archivieren", "Auf Whitelist",
+                 "Lernen & Löschen", "Nur löschen", "Neu laden", "Schließen", "Meldungen"]
         for name in folge:
             self.assertEqual(self.app.focusWidget().accessibleName(), name)
             QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Tab)
@@ -860,6 +907,109 @@ class TestQt(unittest.TestCase):
                 controller.herunterfahren()
 
 
+class TestKlartext(unittest.TestCase):
+    def test_ohne_symbole(self):
+        self.assertEqual(spamkiller_ansage.ohne_symbole("✅ 2 Mails  |  🔵 1 Whitelist ⚠️ 20 °C 5 €"),
+                         "2 Mails, 1 Whitelist 20 °C 5 €")
+
+    def test_gesprochen_wird_ohne_symbole(self):
+        senden = Mock(return_value=True)
+        spamkiller_ansage.Ansage(senden).melden("🧠 Gelernt\n🔑 fertig")
+        senden.assert_called_once_with("Gelernt fertig")
+
+
+@unittest.skipUnless(QApplication is not None, "PySide6 fehlt")
+class TestBedienung(unittest.TestCase):
+    setUp = TestQt.setUp
+    tearDown = TestQt.tearDown
+    hauptfenster = TestQt.hauptfenster
+    postfach = TestQt.postfach
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication(["spamkiller-test"])
+
+    def per_tab_erreichbar(self, fenster):
+        """Jedes sichtbare, bedienbare Element liegt in der Tab-Kette und hat einen Namen."""
+        zeigen(fenster)
+        arten = (qt.QPushButton, qt.QCheckBox, qt.QLineEdit, qt.QListWidget, qt.QPlainTextEdit,
+                 qt.QTextEdit, qt.QSpinBox, qt.QTableView)
+        ziele = [w for w in fenster.findChildren(qt.QWidget)
+                 if isinstance(w, arten) and w.isVisible() and w.isEnabled() and w.window() is fenster
+                 and not isinstance(w.parentWidget(), qt.QSpinBox)]
+        besucht = set()
+        for _ in range(3 * len(ziele)):
+            fokus = self.app.focusWidget()
+            besucht.update((fokus, fokus.parentWidget()))
+            QTest.keyClick(fokus, Qt.Key.Key_Tab)
+        self.assertEqual([w.accessibleName() or w.__class__.__name__ for w in ziele if w not in besucht], [],
+                         fenster.windowTitle())
+        for widget in ziele:
+            self.assertTrue(widget.accessibleName(), f"{fenster.windowTitle()}: {widget}")
+
+    def test_alle_fenster_per_tab(self):
+        haupt, _ = self.hauptfenster()
+        self.per_tab_erreichbar(haupt)
+        self.per_tab_erreichbar(self.postfach())
+        cfg = {"konten": [{"name": "Privat", "email": "privat@example.invalid", "server": "x"}]}
+        for dialog in (
+                qt.MailDialog(None, "Betreff: Probe", self.ansage),
+                EinstellungenDialog(None, cfg, self.auftraege, Mock(), self.ansage),
+                KontoDialog(None, None, 0, Mock(), self.auftraege, self.ansage),
+                EintraegeDialog(None, {"eintraege": ["a@example.invalid"]}, "eintraege",
+                                self.auftraege, self.ansage),
+                EintraegeDialog(None, {"keywords": ["probe"]}, "keywords", self.auftraege, self.ansage),
+                ProtokollDialog(None, Mock(), self.auftraege, self.ansage),
+                SpamlistenDialog(None, {"domains": []}, self.auftraege, self.ansage)):
+            self.fenster.append(dialog)
+            with patch.object(sk, "_zaehler", hilfen.Zaehler(sk.ZAEHLER_DATEI)):
+                self.per_tab_erreichbar(dialog)
+            dialog.hide()
+
+    def test_alte_vorlese_einstellung_wird_entfernt(self):
+        Path(sk.CONFIG_DATEI).write_text('{"konten": [], "intervall": 30, "vorlesen": false}')
+        controller = Controller(Mock(), self.ansage)
+        controller.timer.stop()
+        self.fenster.append(controller.haupt)
+        self.assertNotIn("vorlesen", json.loads(Path(sk.CONFIG_DATEI).read_text()))
+        self.assertFalse(hasattr(controller.haupt, "vorlesen"))
+
+
+@unittest.skipUnless(QApplication is not None, "PySide6 fehlt")
+class TestSichtbar(unittest.TestCase):
+    setUp = TestQt.setUp
+    tearDown = TestQt.tearDown
+    hauptfenster = TestQt.hauptfenster
+    postfach = TestQt.postfach
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication(["spamkiller-test"])
+
+    def test_postfach_ansage_und_namen(self):
+        fenster = self.postfach()
+        abwarten(lambda: fenster.laufend is None)
+        self.assertEqual(self.ansage.call_args.args[0], "3 E-Mails, 1 Whitelist, 1 Spam")
+        fenster.markieren(False)
+        self.ansage.assert_called_with("Keine E-Mails markiert.")
+        namen = [w.accessibleName() for w in fenster.findChildren(qt.QWidget)]
+        namen += [w.accessibleDescription() for w in fenster.findChildren(qt.QWidget)]
+        namen.append(fenster.windowTitle())
+        for name in namen:
+            self.assertEqual(name, spamkiller_ansage.ohne_symbole(name))
+            for wort in ("Strg", "Zoom", "Pfeiltasten", "Leertaste", "Pink", "Orange", "Blau", "Goldenes"):
+                self.assertNotIn(wort, name)
+        for knopf in fenster.findChildren(qt.Knopf):
+            self.assertTrue(knopf.accessibleName())
+
+    def test_keine_nullzaehler(self):
+        fenster, _ = self.hauptfenster()
+        fenster.stand("gestoppt", "Gestoppt",
+                      "Letzte Prüfung: noch keine\nHeute gelöscht: 0\nInsgesamt gelöscht: 10", False)
+        self.assertEqual(fenster.zahlen.toPlainText(), "Letzte Prüfung: noch keine\nInsgesamt gelöscht: 10")
+
+
+@unittest.skipUnless(QApplication is not None, "PySide6 fehlt")
 def bilder(ordner):
     if QApplication is None:
         raise SystemExit("PySide6 wird zum Erzeugen der Vergleichsbilder benötigt.")

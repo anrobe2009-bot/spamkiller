@@ -40,9 +40,11 @@ class TestWindowsPaket(unittest.TestCase):
     def test_autostart_parameter_und_neustart(self):
         wxs = Path(__file__).with_name("Spamkiller.wxs")
         ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
+        self.assertIsNotNone(ElementTree.parse(wxs).find(".//w:MajorUpgrade", ns))
         shortcuts = ElementTree.parse(wxs).findall(".//w:Shortcut", ns)
         self.assertEqual({s.get("Id"): s.get("Arguments") for s in shortcuts},
-                         {"DesktopLink": "--qt", "AutostartLink": laufzeit.AUTOSTART_ARGUMENTE})
+                         {"DesktopLink": "--qt", "AutostartLink": laufzeit.AUTOSTART_ARGUMENTE,
+                          "StartmenueLink": "--qt", "DeinstallierenLink": "start [ProductCode]"})
         starten = Mock(side_effect=[SimpleNamespace(returncode=1), SimpleNamespace(returncode=0)])
         warten = Mock()
         self.assertEqual(laufzeit.waechter(["--qt"], Mock(return_value=True), starten, warten), 0)
@@ -51,6 +53,20 @@ class TestWindowsPaket(unittest.TestCase):
             call([laufzeit.sys.executable, "--qt", "--versteckt", laufzeit.KIND_ARGUMENT]),
         ])
         warten.assert_called_once_with(10)
+
+    def test_deinstallation_nie_beim_upgrade(self):
+        baum = ElementTree.parse(Path(__file__).with_name("Spamkiller.wxs"))
+        ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
+        schritte = {s.get("Action"): s.get("Condition")
+                    for s in baum.findall(".//w:InstallExecuteSequence/w:Custom", ns)}
+        self.assertEqual(set(schritte), {"Fragen", "Stoppen", "Loeschen"})
+        for bedingung in schritte.values():
+            self.assertIn('REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE', bedingung)
+        for name in ("Fragen", "Loeschen"):
+            self.assertTrue(schritte[name].endswith("UILevel > 2"))
+        quelle = Path(__file__).with_name("entfernen.cs").read_text(encoding="utf-8")
+        self.assertIn("Auch Konten und alle Daten löschen?", quelle)
+        self.assertNotIn("MB_DEFBUTTON", quelle)
 
     def test_fundstellen_ohne_werte(self):
         with tempfile.TemporaryDirectory() as tmp:

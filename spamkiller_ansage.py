@@ -1,15 +1,17 @@
-"""Optionale Sprachausgabe für Statusmeldungen."""
+"""Meldungen an einen laufenden NVDA; eine eigene Sprachausgabe gibt es nicht."""
 import ctypes
+import logging
 import os
 import platform
-import shutil
-import subprocess
+import unicodedata
 from pathlib import Path
-from queue import Queue
-from threading import Thread
+
+log = logging.getLogger("spamkiller.ansage")
 
 
 def _nvda(text):
+    if platform.system() != "Windows":
+        return False
     architektur = platform.machine().lower()
     architektur = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64",
                    "i386": "x86", "i686": "x86"}.get(architektur, architektur)
@@ -33,61 +35,32 @@ def _nvda(text):
     return False
 
 
-def _sapi(text):
-    import pythoncom
-    from win32com.client import Dispatch
-
-    pythoncom.CoInitialize()
-    try:
-        Dispatch("SAPI.SpVoice").Speak(text)
-        return True
-    finally:
-        pythoncom.CoUninitialize()
-
-
-def _espeak(text):
-    programm = shutil.which("espeak-ng")
-    if programm:
-        subprocess.run([programm, "-v", "de", "--stdin"], input=text, text=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       check=True, timeout=30)
-        return True
-    return False
+def ohne_symbole(text):
+    """Entfernt Emojis und Zeichensymbole, die eine Stimme sonst beim Namen nennt."""
+    text = "".join(z for z in text if z in "°©®" or not (
+        unicodedata.category(z) == "So" or z in "️‍⃣" or "\U0001f3fb" <= z <= "\U0001f3ff"))
+    text = text.replace("  |  ", ", ").replace("   ·   ", ", ")
+    return "\n".join(" ".join(zeile.split()) for zeile in text.split("\n")).strip()
 
 
 class Ansage:
-    def __init__(self, backends=None):
-        if backends is None:
-            backends = {"Windows": (_nvda, _sapi), "Linux": (_espeak,)}.get(platform.system(), ())
-        self.backends = tuple(backends)
+    def __init__(self, senden=_nvda):
+        self.senden = senden
         self.letzte = ""
-        self.warteschlange = Queue()
-        self.thread = None
+        # Die Oberfläche legt fest, wann überhaupt gemeldet werden darf.
+        self.erlaubt = None
 
     def melden(self, text):
-        text = " ".join(text.split())
+        text = " ".join(ohne_symbole(text).split())
+        if self.erlaubt is not None and not self.erlaubt():
+            return
         if not text or text == self.letzte:
             return
         self.letzte = text
-        if not self.backends:
-            return
-        if self.thread is None:
-            self.thread = Thread(target=self._abarbeiten, daemon=True)
-            self.thread.start()
-        self.warteschlange.put(text)
-
-    def _abarbeiten(self):
-        while True:
-            text = self.warteschlange.get()
-            try:
-                for sprechen in self.backends:
-                    try:
-                        if sprechen(text):
-                            break
-                    except Exception:
-                        continue
-            finally:
-                self.warteschlange.task_done()
+        try:
+            self.senden(text)
+        except Exception:
+            log.exception("Meldung an NVDA fehlgeschlagen")
 
 
 _ansage = Ansage()

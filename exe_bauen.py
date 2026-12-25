@@ -21,7 +21,10 @@ def main():
              "--workpath", str(Path(arbeit) / "build"), "--specpath", arbeit,
              "--hidden-import", "PySide6.QtNetwork", "--hidden-import", "win32com.client",
              "--hidden-import", "pythoncom", "--hidden-import", "pystray._win32",
-             "--collect-data", "certifi",
+             "--exclude-module", "ctb_logger", "--collect-data", "certifi",
+             *(teil for name, ziel in (("einstellungen.qss", "."), ("hausmenue_zusatz.qss", "."),
+                                      ("bilder", "bilder"))
+               for teil in ("--add-data", f"{projekt / name}:{ziel}")),
              str(projekt / "spamkiller.py")],
             cwd=arbeit, check=True,
         )

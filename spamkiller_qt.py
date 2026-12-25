@@ -10,26 +10,30 @@ from html import escape
 from math import ceil
 
 from PySide6.QtCore import (
-    QAbstractNativeEventFilter, QAbstractTableModel, QEvent, QModelIndex, QObject, QRect, Qt,
-    QThread, QTimer, Signal, Slot,
+    QAbstractNativeEventFilter, QAbstractTableModel, QEvent, QModelIndex, QObject, QPointF, QRect,
+    QSize, Qt, QThread, QTimer, Signal, Slot,
 )
 from PySide6.QtGui import (
     QColor, QContextMenuEvent, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPen, QPixmap,
-    QShortcut,
+    QShortcut, QTextDocument,
 )
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtPrintSupport import QPrintDialog, QPrinter
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QListWidget, QMenu, QMessageBox, QPushButton, QPlainTextEdit, QSizePolicy, QSpinBox,
+    QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QPlainTextEdit, QSizePolicy, QSpinBox,
     QStyledItemDelegate, QSystemTrayIcon, QTableView, QTextEdit, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
 import programm_hilfen as hilfen
 import spamkiller as sk
+import spamkiller_ansage
+from hausmenue import Gruppe, HausDialog, HausKnopf, Schalter, Umbruchzeile
 import spamkiller_kern as kern
 from windows import laufzeit
-from spamkiller_ansage import melden
+from mail_anzeige import mail_als_text
+from spamkiller_ansage import melden, ohne_symbole
 from spamkiller_kern import (
     aktive_konten, einstellungen_speichern, konto_aus_feldern, konto_verbindung_testen, lernen,
     whitelist_erweitern,
@@ -39,6 +43,10 @@ K = Qt.Key
 A = Qt.AlignmentFlag
 ROLLE = Qt.ItemDataRole
 FOKUS = "#ffffff"
+# Duenner, durchscheinender Rahmen der Knoepfe und Kacheln, oben minimal heller.
+RAHMEN = (255, 255, 255, 70)
+RAHMEN_OBEN = (255, 255, 255, 110)
+RAHMEN_CSS = "border:1px solid rgba{};border-top-color:rgba{};".format(RAHMEN, RAHMEN_OBEN)
 EINTRAEGE = (
     ("postfach", "Durchgeschlüpfte Mails", "Übersehene Spam-Mails markieren, das Programm lernt daraus."),
     ("protokoll", "Protokoll", "Zeigt, was gelöscht wurde."),
@@ -126,6 +134,12 @@ def meldungsdialog(parent, titel, text, frage=False):
     return ergebnis == standard.Yes
 
 
+def fenster_sichtbar():
+    """Ein versteckter Spamkiller meldet nichts an NVDA."""
+    return any(isinstance(widget, (Fenster, QDialog)) and widget.isVisible() and not widget.isMinimized()
+               for widget in QApplication.topLevelWidgets())
+
+
 class Knopf(QPushButton):
     def __init__(self, text, aktion, name=None):
         super().__init__(text)
@@ -143,10 +157,13 @@ class Knopf(QPushButton):
         else:
             super().keyPressEvent(event)
 
-    def farben(self, bg, fg="#000000", rand=sk.GOLD, dicke=2):
+    def farben(self, bg, fg="#000000", rand=None, dicke=2):
+        # Ohne eigene Randfarbe; der Innenabstand haelt die bisherige Groesse.
+        rahmen = f"border:{dicke}px solid {rand};" if rand else RAHMEN_CSS
+        innen = 0 if rand else dicke - 1
         self.setStyleSheet(
-            f"QPushButton {{background:{bg};color:{fg};padding:4px 8px;"
-            f"border:{dicke}px solid {rand};}}"
+            f"QPushButton {{background:{bg};color:{fg};padding:{4 + innen}px {8 + innen}px;"
+            f"{rahmen}}}"
             f"QPushButton:focus {{border:3px solid {FOKUS};"
             f"padding:{max(0, 4 + dicke - 3)}px {8 + dicke - 3}px;}}"
         )
@@ -210,6 +227,10 @@ class Kachel(Knopf):
         feld.translate(0, titel_h + 2)
         p.setFont(unter_font)
         p.drawText(feld, flags, untertitel)
+        p.setPen(QColor(*RAHMEN))
+        p.drawRect(rect.adjusted(0, 0, -1, -1))
+        p.setPen(QColor(*RAHMEN_OBEN))
+        p.drawLine(rect.topLeft(), rect.topRight())
         if self.hasFocus():
             fokusrahmen(p, self.rect())
 
@@ -241,6 +262,7 @@ class Fenster(QWidget):
         self.meldung("", sprechen=False)
 
     def meldung(self, text, farbe=sk.GRAU, sprechen=True):
+        text = ohne_symbole(text)
         self.status.setText(text.replace("\n", " "))
         self.status.setToolTip(text)
         self.status.setCursorPosition(0)
@@ -274,7 +296,8 @@ class Hauptfenster(Fenster):
                  "die Schriftgröße, Strg+0 setzt sie zurück. F1 öffnet diese Hilfe.\n\n"
                  "Alt+D: Durchgeschlüpfte Mails, Alt+P: Protokoll, Alt+W: Whitelist, "
                  "Alt+K: Keywords, Alt+J: Jetzt prüfen, Alt+L: Spam-Liste laden, "
-                 "Alt+E: Einstellungen, Alt+S: Starten oder Stoppen, Alt+B oder Esc: Fenster ausblenden. "
+                 "Alt+E: Einstellungen, Alt+S: Starten oder Stoppen, "
+                 "Alt+B oder Esc: Fenster ausblenden. "
                  "In den Einstellungen lässt sich das Programm ganz beenden. "
                  "Umschalt+F10 oder die Menütaste öffnet das Kontextmenü im Textfeld.")
 
@@ -359,6 +382,7 @@ class Hauptfenster(Fenster):
 
     def stand(self, zustand, text, zahlen, laeuft):
         self.kopftext(self.zustand, text, sk.App.ZUSTAND_FARBEN[zustand], sk.App.TEXT_DUNKEL)
+        zahlen = "\n".join(z for z in zahlen.split("\n") if not z.endswith(": 0"))
         self.kopftext(self.zahlen, zahlen, sk.BG2, sk.WEISS)
         self.kopf_anpassen(int(max(300, self.height()) * 0.22))
         if laeuft:
@@ -503,9 +527,11 @@ class MailModell(QAbstractTableModel):
         if role in (ROLLE.DisplayRole, ROLLE.AccessibleTextRole, ROLLE.AccessibleDescriptionRole):
             mail = self.mails[zeile]
             einstufung = self.einstufungen[zeile][0]
-            status = "markiert" if zeile in self.markiert else "nicht markiert"
-            return (f"Absender: {mail['absender']}. Betreff: {mail['betreff']}. "
-                    f"Datum: {mail['datum']}. Einstufung: {einstufung}. {status}.")
+            # Ohne farbigen Streifen ist keine Einstufung zu sehen.
+            einstufung = f"Einstufung: {einstufung}. " if einstufung in ("Whitelist", "Spam") else ""
+            status = "angehakt" if zeile in self.markiert else "nicht angehakt"
+            return ohne_symbole(f"Absender: {mail['absender']}. Betreff: {mail['betreff']}. "
+                                f"Datum: {mail['datum']}. {einstufung}{status}.")
 
     def setData(self, index, value, role=ROLLE.EditRole):
         if not index.isValid() or role != ROLLE.CheckStateRole:
@@ -526,6 +552,38 @@ class MailModell(QAbstractTableModel):
             self.geaendert(self.index(0, 0), self.index(self.rowCount() - 1, 0))
 
 
+ZIEL = 56
+
+
+def ankreuzfeld(rect, zoom):
+    """Liefert Breite des Farbstreifens, Klickfläche und Kästchen einer Mailzeile."""
+    streifen = round(29 * zoom)
+    groesse = max(36, round(40 * zoom))
+    flaeche = QRect(rect.x() + streifen, rect.y(), max(ZIEL, groesse + 16), rect.height())
+    kasten = QRect(flaeche.center().x() - groesse // 2, flaeche.center().y() - groesse // 2,
+                   groesse, groesse)
+    return streifen, flaeche, kasten
+
+
+def kaestchen(painter, kasten, an):
+    """Leer mit weißem Rand oder golden gefüllt mit dickem Haken."""
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    innen = kasten.adjusted(2, 2, -2, -2)
+    painter.fillRect(innen, QColor(sk.GOLD if an else sk.BG))
+    painter.setPen(QPen(QColor(sk.GOLD if an else "#ffffff"), 3))
+    painter.drawRect(innen)
+    if an:
+        stift = QPen(QColor("#000000"), max(6, round(kasten.width() * 0.17)))
+        stift.setCapStyle(Qt.PenCapStyle.RoundCap)
+        stift.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(stift)
+        painter.drawPolyline([
+            QPointF(kasten.x() + kasten.width() * x, kasten.y() + kasten.height() * y)
+            for x, y in ((0.2, 0.52), (0.42, 0.74), (0.8, 0.28))])
+    painter.restore()
+
+
 class MailDelegat(QStyledItemDelegate):
     def __init__(self, tabelle):
         super().__init__(tabelle)
@@ -543,25 +601,19 @@ class MailDelegat(QStyledItemDelegate):
         rect = option.rect.adjusted(0, 2, 0, -2)
         painter.fillRect(rect, QColor("#1f1f3a" if zeile % 2 == 0 else "#1a1a3e"))
         painter.setFont(schrift(9 * self.zoom, True))
-        breite = round(29 * self.zoom)
+        breite, flaeche, box = ankreuzfeld(rect, self.zoom)
         marke = QRect(rect.x(), rect.y(), breite, rect.height())
         painter.fillRect(marke, QColor(streifen))
         painter.setPen(QColor("#000000"))
         painter.drawText(marke, A.AlignCenter, kuerzel)
-        groesse = round(23 * self.zoom)
-        box = QRect(rect.x() + breite + 6, rect.center().y() - groesse // 2, groesse, groesse)
-        painter.setPen(QPen(QColor("#ffffff"), 2))
-        painter.drawRect(box.adjusted(1, 1, -1, -1))
-        painter.setFont(schrift(13 * self.zoom))
-        if zeile in modell.markiert:
-            painter.drawText(box, A.AlignCenter, "✓")
+        kaestchen(painter, box, zeile in modell.markiert)
         painter.setFont(schrift(9 * self.zoom))
         datum = mail["datum"]
         datum_b = painter.fontMetrics().horizontalAdvance(datum) + 10
         rechts = rect.adjusted(rect.width() - datum_b, 0, -10, 0)
         painter.setPen(QColor(sk.GRAU))
         painter.drawText(rechts, A.AlignRight | A.AlignVCenter, datum)
-        links = box.right() + 10
+        links = flaeche.right() + 8
         text_b = max(0, rechts.left() - links - 8)
         absender_font = schrift(11 * self.zoom)
         betreff_font = schrift(10 * self.zoom)
@@ -588,11 +640,12 @@ class MailDelegat(QStyledItemDelegate):
 
 
 class MailTabelle(QTableView):
+    umgeschaltet = Signal(int)
+
     def __init__(self, modell):
         super().__init__()
         self.setModel(modell)
         self.setAccessibleName("E-Mails")
-        self.setAccessibleDescription("Pfeiltasten wechseln die Zeile. Leertaste markiert oder entfernt die Markierung.")
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -626,7 +679,8 @@ class MailTabelle(QTableView):
     def umschalten(self, index):
         modell = self.model()
         erneuert = (Qt.CheckState.Unchecked if index.row() in modell.markiert else Qt.CheckState.Checked)
-        modell.setData(index, erneuert, ROLLE.CheckStateRole)
+        if modell.setData(index, erneuert, ROLLE.CheckStateRole):
+            self.umgeschaltet.emit(index.row())
 
     def keyPressEvent(self, event):
         taste = event.key()
@@ -649,11 +703,10 @@ class MailTabelle(QTableView):
         super().mouseReleaseEvent(event)
         position = event.position().toPoint()
         index = self.indexAt(position)
-        zoom = self.itemDelegate().zoom
-        links = self.visualRect(index).left() + round(29 * zoom) + 6
-        if (event.button() == Qt.MouseButton.LeftButton and index.isValid()
-                and links <= position.x() < links + round(23 * zoom)):
-            self.umschalten(index)
+        if event.button() == Qt.MouseButton.LeftButton and index.isValid():
+            flaeche = ankreuzfeld(self.visualRect(index), self.itemDelegate().zoom)[1]
+            if flaeche.contains(position):
+                self.umschalten(index)
 
 
 class Auftrag(QThread):
@@ -702,12 +755,14 @@ class Postfach(Fenster):
     hilfetext = ("Tab und Umschalt+Tab wechseln den Fokus. Eingabe und Leertaste lösen Knöpfe aus. "
                  "Pfeil hoch und runter wechseln die Mail. Leertaste schaltet ihre Markierung um. "
                  "Pos1 und Ende springen zur ersten und letzten Mail. Bild auf und ab blättert. "
+                 "Anzeigen öffnet die eine angehakte Mail zum Lesen und Drucken, sie bleibt ungelesen. "
+                 "Archivieren verschiebt die angehakten Mails in den Archivordner. "
                  "Esc schließt das Fenster, bei Markierungen mit Rückfrage. "
                  "Strg+Plus, Strg+Minus und Strg+0 ändern die Schriftgröße.")
 
     def __init__(self, parent, verbindungen, regeln, whitelist, auftraege, ansage=melden):
         super().__init__(ansage, parent)
-        self.setWindowTitle("📋 Postfach Übersicht")
+        self.setWindowTitle("Postfach Übersicht")
         self.setAccessibleName("Postfach Übersicht")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         escape = QShortcut(QKeySequence("Esc"), self)
@@ -729,9 +784,10 @@ class Postfach(Fenster):
         self.tabelle = MailTabelle(self.modell)
         self.modell.dataChanged.connect(self.alle_aktualisieren)
         self.modell.modelReset.connect(self.alle_aktualisieren)
+        self.tabelle.umgeschaltet.connect(self.umschaltung_melden)
         self.bauen()
         self.resize(1100, 780)
-        self.setMinimumSize(750, 550)
+        self.setMinimumSize(750, 650)
         self.anpassen()
         self.laden()
 
@@ -743,12 +799,14 @@ class Postfach(Fenster):
     def label(self, text, farbe, groesse, fett=False):
         label = QLabel(text)
         label.setStyleSheet(f"color:{farbe};")
+        label.setAccessibleName(ohne_symbole(text))
         self.fonts.append((label, groesse, fett))
         return label
 
     def knopf(self, text, aktion, bg, fg="#000000", fett=True, name=None):
         knopf = Knopf(text.replace("&", "&&"), aktion, name or text)
         knopf.farben(bg, fg)
+        knopf.setMinimumHeight(ZIEL)
         self.fonts.append((knopf, 10, fett))
         return knopf
 
@@ -767,6 +825,7 @@ class Postfach(Fenster):
             else:
                 button = Knopf(f"  📧  {name.replace('&', '&&')}  ", partial(self.wechseln, idx), name)
                 button.setCheckable(True)
+                button.setMinimumHeight(ZIEL)
                 self.konto_buttons[idx] = button
                 konten.addWidget(button)
         konten.addStretch()
@@ -780,11 +839,13 @@ class Postfach(Fenster):
             legende.addWidget(self.kopf_label(text, farbe, 10, 14))
         legende.addStretch()
         layout.addLayout(legende)
-        layout.addWidget(self.label("Strg+Mausrad = Zoom  |  Weiße Checkbox = markieren", sk.GRAU, 10),
-                         alignment=A.AlignHCenter)
+        hinweis = self.label("Strg+Mausrad = Zoom  |  Goldenes Kästchen mit Haken = angehakt", sk.GRAU, 10)
+        hinweis.setAccessibleName("Haken bedeutet angehakt")
+        layout.addWidget(hinweis, alignment=A.AlignHCenter)
         self.alle = self.knopf("  ALLE AUSWAEHLEN", self.alle_umschalten, sk.BG, sk.GOLD,
                                name="ALLE AUSWAEHLEN")
         self.alle.setCheckable(True)
+        self.alle.setIconSize(QSize(36, 36))
         layout.addWidget(self.alle, alignment=A.AlignLeft)
         layout.addWidget(self.tabelle, 1)
         markieren = [
@@ -793,12 +854,16 @@ class Postfach(Fenster):
             self.knopf("☐  Keine markieren", partial(self.markieren, False), sk.BG3, sk.WEISS,
                        fett=False, name="Keine markieren"),
         ]
+        markieren += [
+            self.knopf("👁  Anzeigen", self.anzeigen, sk.CYAN, name="Anzeigen"),
+            self.knopf("📦 Archivieren", self.archivieren, sk.LIME, name="Archivieren"),
+            self.knopf("✅ Auf Whitelist", self.auf_whitelist, sk.BLAU, name="Auf Whitelist"),
+        ]
         aktionen = [
             self.knopf("🧠 Lernen & Löschen", partial(self.loeschen, True), sk.GRUEN,
                        name="Lernen & Löschen"),
             self.knopf("🗑  Nur löschen", partial(self.loeschen, False), sk.ORANGE,
                        name="Nur löschen"),
-            self.knopf("✅ Auf Whitelist", self.auf_whitelist, sk.BLAU, name="Auf Whitelist"),
             self.knopf("↺  Neu laden", self.neu_laden, sk.BG3, sk.WEISS, name="Neu laden"),
             self.knopf("✖  Schließen", self.close, sk.BG2, sk.WEISS, name="Schließen"),
         ]
@@ -820,6 +885,8 @@ class Postfach(Fenster):
     def kopf_label(self, text, farbe, punkte, minimum_px, fett=False):
         label = QLabel(text)
         label.setStyleSheet(f"color:{farbe};")
+        # Farbnamen der Legende sieht man, vorgelesen helfen sie nicht.
+        label.setAccessibleName(ohne_symbole(text).split(" = ")[0])
         self.kopfschriften.append((label, punkte, minimum_px, fett))
         return label
 
@@ -836,7 +903,7 @@ class Postfach(Fenster):
             knopf.setFont(schrift(10 * self.schriftfaktor(), aktiv))
             knopf.farben(farbe if aktiv else "#2a2a3e",
                          "#000000" if aktiv and sk._hell(farbe) else "#ffffff",
-                         sk.GOLD if aktiv else "#333355", 3 if aktiv else 1)
+                         sk.GOLD if aktiv else None, 3 if aktiv else 1)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -862,7 +929,7 @@ class Postfach(Fenster):
         self.tabelle.itemDelegate().zoom = faktor
         header = self.tabelle.verticalHeader()
         header.setMinimumSectionSize(1)
-        header.setDefaultSectionSize(round(62 * faktor))
+        header.setDefaultSectionSize(max(64, round(70 * faktor)))
         self.tabelle.viewport().update()
 
     def eventFilter(self, widget, event):
@@ -879,7 +946,7 @@ class Postfach(Fenster):
             super().wheelEvent(event)
 
     def closeEvent(self, event):
-        if self.laufend in ("lernen", "loeschen"):
+        if self.laufend in ("lernen", "loeschen", "archivieren"):
             self.meldung("Bitte warten, bis das Verschieben abgeschlossen ist.", sk.GOLD)
             event.ignore()
         elif self.modell.markiert and not self.dialog(
@@ -900,7 +967,7 @@ class Postfach(Fenster):
         if idx != self.konto:
             self.konto = idx
             self.zeile = 0
-            self.setWindowTitle(f"📋 Postfach – {self.kontoname(self.verbindungen[idx][0])}")
+            self.setWindowTitle(ohne_symbole(f"Postfach – {self.kontoname(self.verbindungen[idx][0])}"))
             self.laden()
         self.kontofarben()
 
@@ -933,8 +1000,10 @@ class Postfach(Fenster):
             tabelle_hatte_fokus = self.tabelle.hasFocus() or QApplication.focusWidget() is None
             self.modell.laden(daten)
             einordnungen = self.modell.einstufungen
-            zusammenfassung = (f"{len(daten)} E-Mails  |  🔵 {sum(e[0] == 'Whitelist' for e in einordnungen)} Whitelist"
-                               f"  |  🟠 {sum(e[1] for e in einordnungen)} Spam  |  Strg+Mausrad = Zoom")
+            zahlen = ((len(daten), "E-Mails"),
+                      (sum(e[0] == "Whitelist" for e in einordnungen), "Whitelist"),
+                      (sum(e[1] for e in einordnungen), "Spam"))
+            zusammenfassung = ", ".join(f"{n} {name}" for n, name in zahlen if n) or "Keine E-Mails"
             if self.ladeergebnis_melden:
                 self.meldung(zusammenfassung)
             if tabelle_hatte_fokus:
@@ -942,6 +1011,26 @@ class Postfach(Fenster):
             return
         for knopf in self.arbeitsknoepfe:
             knopf.setEnabled(True)
+        if art == "anzeigen":
+            if fehler is not None:
+                self.meldung(f"Anzeigen fehlgeschlagen. {fehler}", sk.ROT)
+                self.fokussieren()
+            else:
+                self.mail_zeigen(daten)
+            return
+        if art == "archivieren":
+            if fehler is not None:
+                self.meldung(f"Archivieren fehlgeschlagen. {fehler}", sk.ROT)
+                self.fokussieren()
+                return
+            anzahl, ordner = daten
+            text = (f"{anzahl} Mail(s) in den Ordner „{ordner}“ archiviert." if anzahl
+                    else "Es wurden keine Mails archiviert.")
+            if anzahl < self.angefordert:
+                text += f" {self.angefordert - anzahl} Mail(s) wurden nicht verschoben."
+            self.meldung(text)
+            self.laden(ergebnis_behalten=True)
+            return
         if fehler is not None:
             prefix = "Verschieben in den Papierkorb fehlgeschlagen." if art == "lernen" else "Fehler:"
             self.meldung(f"{prefix} {fehler}", sk.ROT)
@@ -957,19 +1046,17 @@ class Postfach(Fenster):
     def alle_aktualisieren(self, *_):
         alle = bool(self.modell.mails) and len(self.modell.markiert) == self.modell.rowCount()
         self.alle.setChecked(alle)
-        symbol = QPixmap(14, 14)
-        symbol.fill(QColor("#ffffff"))
+        symbol = QPixmap(36, 36)
+        symbol.fill(QColor(sk.BG))
         painter = QPainter(symbol)
-        painter.setPen(QColor("#000000"))
-        if alle:
-            painter.setFont(schrift(12, True, pixel=True))
-            painter.drawText(symbol.rect(), A.AlignCenter, "✓")
+        kaestchen(painter, symbol.rect(), alle)
         painter.end()
         self.alle.setIcon(QIcon(symbol))
 
     def markieren(self, an):
         self.modell.alle(an)
-        self.meldung(f"{len(self.modell.markiert)} E-Mails markiert.")
+        anzahl = len(self.modell.markiert)
+        self.meldung(f"{anzahl} E-Mails markiert." if anzahl else "Keine E-Mails markiert.")
         self.zeile = max(0, self.tabelle.currentIndex().row())
         self.fokussieren()
 
@@ -980,6 +1067,49 @@ class Postfach(Fenster):
     def auswahl(self):
         self.zeile = max(0, self.tabelle.currentIndex().row())
         return [self.modell.mails[i] for i in sorted(self.modell.markiert)]
+
+    def umschaltung_melden(self, zeile):
+        mail = self.modell.mails[zeile]
+        zustand = "Angehakt" if zeile in self.modell.markiert else "Nicht angehakt"
+        self.meldung(f"{zustand}: {mail['absender']}, {mail['betreff']}")
+
+    def beschaeftigen(self):
+        for knopf in self.arbeitsknoepfe:
+            knopf.setEnabled(False)
+        self.fokussieren()
+
+    def archivieren(self):
+        auswahl = self.auswahl()
+        if not auswahl:
+            self.meldung("Bitte Haken bei den Mails setzen, die archiviert werden sollen.")
+            self.fokussieren()
+            return
+        self.angefordert = len(auswahl)
+        imap = self.verbindungen[self.konto][1]
+        self.meldung(f"Archiviert {len(auswahl)} Mails…", sk.GOLD)
+        self.beschaeftigen()
+        self.job("archivieren", partial(imap.archivieren, [mail.get("uid") for mail in auswahl],
+                                        auswahl[0].get("uidvalidity")))
+
+    def anzeigen(self):
+        auswahl = self.auswahl()
+        if len(auswahl) != 1:
+            self.meldung("Zum Anzeigen bitte genau bei einer Mail den Haken setzen.")
+            self.fokussieren()
+            return
+        self.zeile = min(self.modell.markiert)
+        imap = self.verbindungen[self.konto][1]
+        uid, uidvalidity = auswahl[0].get("uid"), auswahl[0].get("uidvalidity")
+        self.meldung("Lädt die Mail…", sk.GOLD)
+        self.beschaeftigen()
+        self.job("anzeigen", lambda: mail_als_text(imap.mail_lesen(uid, uidvalidity)))
+
+    def mail_zeigen(self, text):
+        self.meldung("Mail wird angezeigt.")
+        dialog = MailDialog(self, text, self.ansage)
+        dialog_ausfuehren(dialog)
+        dialog.deleteLater()
+        self.fokussieren()
 
     def auf_whitelist(self):
         auswahl = self.auswahl()
@@ -993,7 +1123,7 @@ class Postfach(Fenster):
             self.meldung(f"Fehler: {fehler}", sk.ROT)
             self.fokussieren()
             return
-        self.meldung(f"✅ {neu} Absender hinzugefügt.")
+        self.meldung(f"{neu} Absender hinzugefügt." if neu else "Keine neuen Absender.")
         self.laden(ergebnis_behalten=True)
 
     def loeschen(self, lernend):
@@ -1023,17 +1153,107 @@ class Postfach(Fenster):
                 self.meldung(f"Fehler: {fehler}", sk.ROT)
                 self.fokussieren()
                 return
-            self.lernmeldung = f"\n🧠 {absender} Absender blockiert\n🔑 {keywords} Keywords gelernt"
+            self.lernmeldung = "".join(f"\n{n} {was}" for n, was in (
+                (absender, "Absender blockiert"), (keywords, "Keywords gelernt")) if n)
         else:
             for mail in auswahl:
                 sk.log_schreiben(f"🗑  Einmalig gelöscht: {mail['absender'][:50]}", "rot")
         imap = self.verbindungen[self.konto][1]
-        ids = [mail["id"] for mail in auswahl]
+        ids = [mail.get("uid") for mail in auswahl]
         self.meldung(f"Löscht {anzahl} Mails…", sk.ROT if lernend else sk.ORANGE)
-        for knopf in self.arbeitsknoepfe:
-            knopf.setEnabled(False)
-        self.fokussieren()
-        self.job("lernen" if lernend else "loeschen", partial(imap.loeschen, ids))
+        self.beschaeftigen()
+        self.job("lernen" if lernend else "loeschen", partial(imap.loeschen, ids, auswahl[0].get("uidvalidity")))
+
+
+class MailDialog(QDialog):
+    """Zeigt eine Mail als reinen Text zum Lesen und Drucken."""
+
+    def __init__(self, parent, text, ansage=melden):
+        super().__init__(parent)
+        self.ansage = ansage
+        self.zoom = 1.0
+        self.setModal(True)
+        self.setWindowTitle("Mail anzeigen")
+        self.setAccessibleName("Mail anzeigen")
+        self.setStyleSheet(f"MailDialog {{background:{sk.BG};}}")
+        layout = QVBoxLayout(self)
+        self.text = QPlainTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setPlainText(text)
+        self.text.setTabChangesFocus(True)
+        self.text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByKeyboard
+                                          | Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.text.setAccessibleName("Mailtext")
+        self.text.setAccessibleDescription("Absender, Datum, Betreff und Text.")
+        self.text.setStyleSheet(
+            f"QPlainTextEdit {{background:{sk.BG2};color:{sk.WEISS};border:3px solid {sk.BG3};}}"
+            f"QPlainTextEdit:focus {{border-color:{FOKUS};}}")
+        textmenue_tasten(self.text)
+        layout.addWidget(self.text, 1)
+        self.status = QLineEdit()
+        self.status.setReadOnly(True)
+        self.status.setAccessibleName("Meldungen")
+        self.status.setStyleSheet(
+            f"QLineEdit {{background:{sk.BG};color:{sk.GRAU};border:3px solid {sk.BG};}}"
+            f"QLineEdit:focus {{border-color:{FOKUS};}}")
+        textmenue_tasten(self.status)
+        layout.addWidget(self.status)
+        zeile = QHBoxLayout()
+        zeile.addStretch()
+        self.drucken_knopf = Knopf("🖨  Drucken", self.drucken, "Drucken")
+        self.drucken_knopf.farben(sk.GOLD)
+        self.schliessen = Knopf("✖  Schließen", self.reject, "Schließen")
+        self.schliessen.farben(sk.BG2, sk.WEISS)
+        for knopf in (self.drucken_knopf, self.schliessen):
+            knopf.setMinimumSize(3 * ZIEL, ZIEL)
+            zeile.addWidget(knopf)
+        zeile.addStretch()
+        layout.addLayout(zeile)
+        tabfolge([self.text, self.drucken_knopf, self.schliessen, self.status])
+        for taste, aktion in (("Ctrl++", partial(self.zoom_schritt, 1)),
+                              ("Ctrl+=", partial(self.zoom_schritt, 1)),
+                              ("Ctrl+-", partial(self.zoom_schritt, -1)),
+                              ("Ctrl+0", partial(self.zoom_schritt, 0)),
+                              ("Ctrl+P", self.drucken)):
+            shortcut = QShortcut(QKeySequence(taste), self)
+            shortcut.activated.connect(aktion)
+        self.zoom_schritt(0)
+        platz = self.screen().availableGeometry()
+        self.resize(min(1000, round(platz.width() * 0.9)), min(800, round(platz.height() * 0.9)))
+        self.text.setFocus()
+
+    def zoom_schritt(self, schritt):
+        self.zoom = 1.0 if schritt == 0 else max(0.8, min(2.5, self.zoom + schritt * 0.1))
+        self.text.setFont(schrift(15 * self.zoom))
+        for widget in (self.status, self.drucken_knopf, self.schliessen):
+            widget.setFont(schrift(12 * self.zoom, True))
+
+    def meldung(self, text):
+        text = ohne_symbole(text)
+        self.status.setText(text)
+        self.status.setCursorPosition(0)
+        self.ansage(text)
+
+    def drucken(self):
+        try:
+            drucker = QPrinter(QPrinter.PrinterMode.HighResolution)
+            drucker.setDocName("E-Mail")
+            auswahl = QPrintDialog(drucker, self)
+            auswahl.setWindowTitle("Mail drucken")
+            if not dialog_ausfuehren(auswahl):
+                self.meldung("Drucken abgebrochen.")
+                return
+            dokument = QTextDocument()
+            dokument.setDefaultFont(schrift(12))
+            dokument.setPlainText(self.text.toPlainText())
+            dokument.print_(drucker)
+            if drucker.printerState() == QPrinter.PrinterState.Error:
+                raise OSError("Der Drucker meldet einen Fehler.")
+        except Exception as fehler:
+            logging.exception("Drucken fehlgeschlagen")
+            self.meldung(f"Drucken fehlgeschlagen: {fehler}")
+        else:
+            self.meldung("Mail an den Drucker gesendet.")
 
 
 class FormularDialog(QDialog):
@@ -1066,6 +1286,7 @@ class FormularDialog(QDialog):
         self.layout = QVBoxLayout(self)
         self.layout.setContentsMargins(24, 16, 24, 10)
         titel_label = QLabel(kopf)
+        titel_label.setAccessibleName(ohne_symbole(kopf))
         titel_label.setFont(schrift(15, True))
         titel_label.setStyleSheet(f"color: {sk.GOLD};")
         self.layout.addWidget(titel_label, alignment=A.AlignHCenter)
@@ -1099,10 +1320,11 @@ class FormularDialog(QDialog):
     def knopf(self, text, name, beschreibung, aktion, bg, fg="#000000"):
         knopf = Knopf(text, aktion, name)
         knopf.setFont(schrift(10, True))
-        knopf.farben(bg, fg, bg)
+        knopf.farben(bg, fg)
         return self.beschreiben(knopf, name, beschreibung)
 
     def meldung(self, text):
+        text = ohne_symbole(text)
         self.status.setText(text)
         self.ansage(text)
 
@@ -1206,7 +1428,7 @@ class EintraegeDialog(ArbeitsDialog):
             QListWidget:focus {{ border-color: {FOKUS}; }}
         """)
         self.layout.addWidget(self.label("&Aktuelle Keywords:" if keyword else "&Aktuelle Einträge:",
-                                         self.liste, "Mit den Pfeiltasten einen Eintrag auswählen."))
+                                         self.liste, "Gespeicherte Einträge."))
         self.layout.addWidget(self.liste, 1)
         self.liste.currentTextChanged.connect(self.auswahl_melden)
         self.entfernen = self.knopf("🗑  Markierten entfernen", "Markierten entfernen",
@@ -1282,6 +1504,7 @@ class ProtokollDialog(ArbeitsDialog):
             f'<span style="color:{self.FARBEN[farbe]}">● {text}</span>'
             for text, farbe in (("Gelöscht", "rot"), ("Whitelist", "blau"),
                                 ("Sauber", "gruen"), ("System", "gold"))))
+        legende.setAccessibleName("Legende: Gelöscht, Whitelist, Sauber, System")
         self.layout.addWidget(legende, alignment=A.AlignHCenter)
         self.protokoll = QTextEdit()
         self.protokoll.setReadOnly(True)
@@ -1334,20 +1557,20 @@ class ProtokollDialog(ArbeitsDialog):
         if eintraege != self.letzte_eintraege:
             self.letzte_eintraege = eintraege
             zeilen = [f'<span style="color:{self.FARBEN.get(farbe, sk.WEISS)}">'
-                      f'{escape(f"[{zeit}]  {text}")}</span>' for zeit, text, farbe in eintraege]
+                      f'{escape(f"[{zeit}]  {ohne_symbole(text)}")}</span>' for zeit, text, farbe in eintraege]
             scroll = self.protokoll.verticalScrollBar()
             position = scroll.value()
             am_ende = position == scroll.maximum()
             self.protokoll.setHtml("<br>".join(zeilen) or "Noch keine Einträge.")
             scroll.setValue(scroll.maximum() if am_ende else position)
         stats = sk._statistik
-        self.zaehler.setText("   ·   ".join((
-            f"Gesamt: {stats['letzter_scan_total']}",
-            f"Gelöscht: {stats['letzter_scan_spam']}",
-            f"Whitelist: {stats['letzter_scan_whitelist']}",
-            f"Unbekannt: {stats['letzter_scan_unbekannt']}",
-            f"Gelöscht gesamt: {sk._zaehler.gesamt()}",
-        )))
+        self.zaehler.setText("   ·   ".join(f"{name}: {zahl}" for name, zahl in (
+            ("Gesamt", stats["letzter_scan_total"]),
+            ("Gelöscht", stats["letzter_scan_spam"]),
+            ("Whitelist", stats["letzter_scan_whitelist"]),
+            ("Unbekannt", stats["letzter_scan_unbekannt"]),
+            ("Gelöscht gesamt", sk._zaehler.gesamt()),
+        ) if zahl) or "Noch nichts gezählt")
 
     def manuell_aktualisieren(self):
         self.aktualisieren()
@@ -1406,7 +1629,7 @@ class SpamlistenDialog(ArbeitsDialog):
     def ergebnis(self, anzahl):
         if anzahl is not None:
             self.status.setStyleSheet(f"color: {sk.GRUEN};")
-            self.meldung(f"✅ {anzahl} Spam-Domains geladen!")
+            self.meldung(f"{anzahl} Spam-Domains geladen!" if anzahl else "Keine neuen Spam-Domains.")
 
 
 class KontoDialog(FormularDialog):
@@ -1488,7 +1711,7 @@ class KontoDialog(FormularDialog):
         farben = sk.KONTO_FARBEN
         idx = farben.index(self.farbe) if self.farbe in farben else 0
         self.farbe = farben[(idx + 1) % len(farben)]
-        self.farbknopf.farben(self.farbe, rand=self.farbe)
+        self.farbknopf.farben(self.farbe)
         self.meldung(f"Kontofarbe {farben.index(self.farbe) + 1} von {len(farben)} ausgewählt.")
 
     def konto_lesen(self):
@@ -1528,91 +1751,137 @@ class KontoDialog(FormularDialog):
                          "Verbindung fehlgeschlagen. Bitte Zugangsdaten und Server prüfen.")
 
 
-class EinstellungenDialog(FormularDialog):
+class EinstellungenDialog(HausDialog):
+    """Haus-Menü: Änderungen gelten sofort; Accepted heißt: etwas wurde geändert."""
+
     def __init__(self, parent, cfg, auftraege, beenden, ansage=melden):
-        super().__init__(parent, "Einstellungen – Konten verwalten", "⚙  E-Mail Konten", ansage)
-        self.resize(800, 620)
-        self.setMinimumSize(650, 500)
+        super().__init__(parent, "Spamkiller — Einstellungen")
+        self.ansage = ansage
         self.cfg = cfg
         self.konten = list(cfg.get("konten", []))
         self.auftraege = auftraege
-        pfad = QLabel(f"📁 {sk.BASE_DIR}")
-        pfad.setStyleSheet(f"color: {sk.GRAU};")
-        self.layout.addWidget(pfad, alignment=A.AlignHCenter)
+        self.geaendert = False
+        hilfe = QShortcut(QKeySequence("F1"), self)
+        hilfe.setAutoRepeat(False)
+        hilfe.activated.connect(self.hilfe)
 
-        karte = QFrame()
-        karte.setObjectName("karte")
-        zeile = QHBoxLayout(karte)
-        zeile.setContentsMargins(20, 12, 20, 12)
+        pruefung = Gruppe("Automatische Prüfung")
         self.intervall = QSpinBox()
         self.intervall.setRange(1, 1440)
         self.intervall.setValue(cfg.get("intervall", 30))
-        zeile.addWidget(self.label("Auto-Prüf-&Intervall:", self.intervall,
-                                   "Minuten zwischen zwei automatischen Prüfungen."))
+        self.intervall.setKeyboardTracking(False)
+        self.intervall.setAccessibleName("Prüf-Intervall in Minuten")
+        self.intervall.setAccessibleDescription("Minuten zwischen zwei automatischen Prüfungen.")
         editor = self.intervall.lineEdit()
         editor.setAccessibleName(self.intervall.accessibleName())
         textmenue_tasten(editor, self.intervall)
-        zeile.addWidget(self.intervall)
-        zeile.addWidget(QLabel("Minuten"))
-        zeile.addStretch()
-        self.layout.addWidget(karte)
+        pruefung.zeile("Prüf-&Intervall in Minuten", self.intervall)
+        self.intervall.valueChanged.connect(self.intervall_sichern)
+        allgemein = [pruefung]
+        self.autostart = None
+        if sys.platform == "win32" and getattr(sys, "frozen", False):
+            start = Gruppe("Start")
+            self.autostart = start.feld(Schalter(
+                "Bei der Windows-Anmeldung starten",
+                "Startet Spam-Killer bei der Windows-Anmeldung."))
+            try:
+                self.autostart.setChecked(laufzeit.autostart_aktiv())
+            except Exception:
+                logging.exception("Windows-Autostart nicht lesbar")
+                self.autostart.setEnabled(False)
+            self.autostart.toggled.connect(self.autostart_setzen)
+            allgemein.append(start)
 
+        konten = Gruppe("E-Mail-Konten", "Diese Postfächer werden auf Spam geprüft.")
         self.liste = QListWidget()
-        self.layout.addWidget(self.label("&Konten:", self.liste, "Gespeicherte E-Mail-Konten."))
-        self.layout.addWidget(self.liste, 1)
+        self.liste.setAccessibleName("Konten")
+        self.liste.setAccessibleDescription("Gespeicherte E-Mail-Konten. Eingabe bearbeitet.")
+        self.liste.setWordWrap(True)
+        konten.feld(self.liste)
         self.liste.itemDoubleClicked.connect(self.bearbeiten)
         for taste in ("Return", "Enter"):
             shortcut = QShortcut(QKeySequence(taste), self.liste)
             shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
             shortcut.setAutoRepeat(False)
             shortcut.activated.connect(self.bearbeiten)
+        self.hinzufuegen = HausKnopf("Konto hinzufügen", self.neues_konto,
+                                     "Ein neues E-Mail-Konto einrichten.")
+        self.aendern = HausKnopf("Bearbeiten", self.bearbeiten,
+                                 "Das ausgewählte Konto bearbeiten.")
+        self.entfernen = HausKnopf("Entfernen", self.konto_entfernen,
+                                   "Das ausgewählte Konto nach Rückfrage entfernen.")
+        konten.feld(Umbruchzeile([(self.hinzufuegen, 1), (self.aendern, 1),
+                                  (self.entfernen, 1)], zeichen=50))
+
+        daten = Gruppe("Datenordner", "Hier liegen Konten, Listen und Protokoll.")
+        self.pfad = QLineEdit(str(sk.BASE_DIR))
+        self.pfad.setReadOnly(True)
+        self.pfad.setCursorPosition(0)
+        self.pfad.setAccessibleName("Datenordner")
+        self.pfad.setAccessibleDescription("Speicherort der Daten, nur zum Lesen.")
+        textmenue_tasten(self.pfad)
+        daten.feld(self.pfad)
+        programm = Gruppe("Programm", "Beendet auch die Prüfung im Hintergrund.")
+        self.beenden = programm.feld(HausKnopf("Programm ganz beenden", beenden,
+                                               "Nach Rückfrage das Programm beenden."))
+
         self.liste_laden()
-        self.tray = self.beschreiben(QCheckBox("Symbol im Infobereich anzeigen"), "Symbol im Infobereich anzeigen",
-                                      "Zeigt ein zusätzliches Symbol zum Öffnen des Fensters.")
-        self.tray.setChecked(cfg.get("qt_tray", False) is True)
-        self.layout.addWidget(self.tray)
-        self.autostart = None
-        if sys.platform == "win32" and getattr(sys, "frozen", False):
-            self.autostart = self.beschreiben(
-                QCheckBox("Bei der Windows-Anmeldung starten"), "Bei der Windows-Anmeldung starten",
-                "Startet Spam-Killer bei der Windows-Anmeldung.")
-            self.layout.addWidget(self.autostart)
-            try:
-                self.autostart.setChecked(laufzeit.autostart_aktiv())
-            except Exception:
-                self.autostart.setEnabled(False)
-                self.meldung("Der Windows-Autostart konnte nicht gelesen werden.")
-        self.hinzufuegen = self.knopf("➕ Konto hinzufügen", "Konto hinzufügen",
-                                      "Ein neues E-Mail-Konto einrichten.", self.neues_konto, sk.GRUEN)
-        self.aendern = self.knopf("✏  Bearbeiten", "Bearbeiten",
-                                  "Das ausgewählte Konto bearbeiten.", self.bearbeiten, sk.GOLD)
-        self.entfernen = self.knopf("🗑  Entfernen", "Entfernen",
-                                    "Das ausgewählte Konto zum Entfernen vormerken.",
-                                    self.konto_entfernen, sk.ROT, sk.WEISS)
-        self.sichern = self.knopf("💾  Speichern & Starten", "Speichern und starten",
-                                  "Einstellungen speichern und die Prüfung bei Bedarf starten.",
-                                  self.accept, sk.GRUEN)
-        self.beenden = self.knopf("⏻  Programm ganz beenden", "Programm ganz beenden",
-                                  "Nach Rückfrage das Programm beenden.", beenden, sk.ROT, sk.WEISS)
-        zeile = QHBoxLayout()
-        for knopf in (self.hinzufuegen, self.aendern, self.entfernen):
-            zeile.addWidget(knopf)
-        zeile.addStretch()
-        zeile.addWidget(self.sichern)
-        self.layout.addLayout(zeile)
-        self.layout.addWidget(self.beenden, alignment=A.AlignLeft)
-        self.fertig_bauen([self.intervall, self.liste, self.tray,
-                           *([self.autostart] if self.autostart else []), self.hinzufuegen,
-                           self.aendern, self.entfernen, self.sichern, self.beenden], self.sichern)
+        self.aufbauen((("Allgemein", "allgemein", allgemein),
+                       ("Konten", "konten", [konten]),
+                       ("Erweitert", "erweitert", [daten, programm])))
+        kuerzel = QShortcut(QKeySequence("Alt+K"), self)
+        kuerzel.activated.connect(self.zu_den_konten)
+
+    def zu_den_konten(self):
+        self.reiter.setCurrentIndex(1)
+        self.liste.setFocus(Qt.FocusReason.ShortcutFocusReason)
+
+    def hilfe(self):
+        meldungsdialog(self, "Tastaturhilfe",
+                       "Strg+Tab oder die Pfeiltasten auf den Reitern wechseln den Bereich. "
+                       "Tab und Umschalt+Tab wechseln den Fokus. Eingabe und Leertaste lösen "
+                       "Knöpfe aus, die Leertaste schaltet Schalter. In der Kontenliste "
+                       "bearbeitet Eingabe das gewählte Konto. Esc schließt. "
+                       "Änderungen gelten sofort.")
+
+    def meldung(self, text):
+        text = ohne_symbole(text)
+        self.status.setText(text)
+        self.ansage(text)
+
+    def speichern(self, konten, intervall):
+        if not einstellungen_speichern(self.cfg, konten, intervall, sk.config_speichern):
+            self.meldung("Einstellungen konnten nicht gespeichert werden.")
+            return False
+        self.geaendert = True
+        return True
+
+    def intervall_sichern(self, wert):
+        if wert != self.cfg.get("intervall", 30) and self.speichern(self.konten, wert):
+            self.meldung("Einstellungen gespeichert.")
+
+    def autostart_setzen(self, an):
+        try:
+            laufzeit.autostart_setzen(an)
+        except Exception:
+            logging.exception("Windows-Autostart konnte nicht geändert werden")
+            self.autostart.blockSignals(True)
+            self.autostart.setChecked(not an)
+            self.autostart.blockSignals(False)
+            self.meldung("Der Windows-Autostart konnte nicht geändert werden.")
+            return
+        self.meldung(f"Autostart: {'an' if an else 'aus'}.")
 
     def liste_laden(self, auswahl=-1):
         self.liste.clear()
         for konto in self.konten:
-            status = "✅" if konto.get("aktiv", True) else "⏸"
-            self.liste.addItem(f"  {status}  {konto.get('name', '')}  —  "
-                               f"{konto['email']}  [{konto.get('server', '?')}]")
-            self.liste.item(self.liste.count() - 1).setForeground(
-                QColor(konto.get("farbe", sk.WEISS)))
+            pause = "" if konto.get("aktiv", True) else ", pausiert"
+            eintrag = QListWidgetItem(
+                farbpunkt(konto.get("farbe", sk.BLAU)),
+                f"{konto.get('name', '')}  —  {konto['email']}  [{konto.get('server', '?')}]{pause}")
+            eintrag.setData(ROLLE.AccessibleTextRole, ohne_symbole(
+                f"{konto.get('name', '')}, {konto['email']}{pause}"))
+            self.liste.addItem(eintrag)
         self.liste.setCurrentRow(auswahl)
 
     def neues_konto(self):
@@ -1635,10 +1904,9 @@ class EinstellungenDialog(FormularDialog):
         def speichern(neu):
             konten = list(self.konten)
             konten[idx:idx + 1] = [neu]
-            if not einstellungen_speichern(self.cfg, konten, self.cfg.get("intervall", 30),
-                                            sk.config_speichern):
+            if not self.speichern(konten, self.cfg.get("intervall", 30)):
                 return False
-            self.konten = list(konten)
+            self.konten = konten
             self.liste_laden(idx)
             return True
 
@@ -1652,31 +1920,49 @@ class EinstellungenDialog(FormularDialog):
         idx = self.auswahl()
         if idx < 0:
             return
-        if bestaetigen(self, "Entfernen?", f"Konto '{self.konten[idx]['email']}' entfernen?"):
-            self.konten.pop(idx)
-            self.liste_laden(min(idx, len(self.konten) - 1))
-            self.meldung("Konto zum Entfernen vorgemerkt. Zum Übernehmen Einstellungen speichern.")
-
-    def accept(self):
-        neu = dict(self.cfg, qt_tray=self.tray.isChecked())
-        if not einstellungen_speichern(neu, self.konten, self.intervall.value(),
-                                        sk.config_speichern):
-            self.meldung("Einstellungen konnten nicht gespeichert werden.")
+        if not bestaetigen(self, "Entfernen?", f"Konto '{self.konten[idx]['email']}' entfernen?"):
             return
-        self.cfg.update(neu)
-        if self.autostart is not None and self.autostart.isEnabled():
-            try:
-                laufzeit.autostart_setzen(self.autostart.isChecked())
-            except Exception:
-                logging.exception("Windows-Autostart konnte nicht geändert werden")
-                self.meldung("Kontoeinstellungen gespeichert. Windows-Autostart konnte nicht geändert werden.")
-                return
-        self.meldung("Einstellungen gespeichert.")
-        super().accept()
+        konten = self.konten[:idx] + self.konten[idx + 1:]
+        if self.speichern(konten, self.cfg.get("intervall", 30)):
+            self.konten = konten
+            self.liste_laden(min(idx, len(konten) - 1))
+            self.meldung("Konto entfernt.")
+
+    def done(self, _ergebnis):
+        # Eine getippte, noch nicht bestätigte Zahl gilt ebenfalls.
+        self.intervall.interpretText()
+        super().done(QDialog.DialogCode.Accepted if self.geaendert
+                     else QDialog.DialogCode.Rejected)
+
+
+def farbpunkt(farbe):
+    bild = QPixmap(32, 32)
+    bild.fill(QColor(0, 0, 0, 0))
+    with QPainter(bild) as zeiger:
+        zeiger.setRenderHint(QPainter.RenderHint.Antialiasing)
+        zeiger.setPen(QPen(QColor("#5b6580"), 2))
+        zeiger.setBrush(QColor(farbe))
+        zeiger.drawEllipse(3, 3, 26, 26)
+    return QIcon(bild)
 
 
 def bestaetigen(parent, titel, text):
     return meldungsdialog(parent, titel, text, frage=True)
+
+
+def tray_symbol():
+    """Grosses dunkles S auf goldener Scheibe, wie das A der Assistenz."""
+    bild = QPixmap(256, 256)
+    bild.fill(QColor(0, 0, 0, 0))
+    with QPainter(bild) as zeiger:
+        zeiger.setRenderHint(QPainter.RenderHint.Antialiasing)
+        zeiger.setPen(Qt.PenStyle.NoPen)
+        zeiger.setBrush(QColor(sk.SYMBOL_GOLD))
+        zeiger.drawEllipse(4, 4, 248, 248)
+        zeiger.setPen(QColor(sk.SYMBOL_DUNKEL))
+        zeiger.setFont(schrift(210, True, pixel=True))
+        zeiger.drawText(bild.rect(), A.AlignCenter, "S")
+    return QIcon(bild)
 
 
 class Controller(sk.App):
@@ -1701,6 +1987,9 @@ class Controller(sk.App):
         self.automatik_arbeitet = False
         self.postfach = None
         self.dialoge = {}
+        # Die Einstellung des früheren eingebauten Vorlesers entfällt.
+        if self.cfg.pop("vorlesen", None) is not None and not sk.config_speichern(self.cfg):
+            logging.getLogger("spamkiller.qt").error("Alte Vorlese-Einstellung nicht entfernt")
         self.haupt = Hauptfenster(self, ansage)
         self.tray = None
         self.tray_aktualisieren()
@@ -1769,32 +2058,18 @@ class Controller(sk.App):
             self.fenster_zeigen()
 
     def tray_aktualisieren(self):
-        if self.cfg.get("qt_tray") is not True:
-            if self.tray is not None:
-                self.tray.hide()
+        """Legt das Symbol an, sobald ein Infobereich da ist; es bleibt dauerhaft sichtbar."""
+        if self.tray is not None or not QSystemTrayIcon.isSystemTrayAvailable():
             return
-        if self.tray is None and QSystemTrayIcon.isSystemTrayAvailable():
-            bild = QPixmap(64, 64)
-            bild.fill(QColor(sk.GOLD))
-            with QPainter(bild) as zeiger:
-                zeiger.setPen(QColor(sk.BG))
-                zeiger.setFont(schrift(46, True, pixel=True))
-                zeiger.drawText(bild.rect(), A.AlignCenter, "S")
-            self.tray = QSystemTrayIcon(QIcon(bild), self.haupt)
-            self.tray.setToolTip("Spam-Killer – Fenster öffnen")
-            self.tray.activated.connect(self.tray_aktiviert)
-            menue = QMenu(self.haupt)
-            menue.setAccessibleName("Spam-Killer")
-            menue.addAction("&Fenster öffnen", self.fenster_zeigen)
-            self.tray_stopp = menue.addAction("&Stoppen", self._stoppen)
-            menue.addAction("&Programm ganz beenden", self._beenden_fragen)
-            menue.aboutToShow.connect(self.tray_status_aktualisieren)
-            self.tray.setContextMenu(menue)
-        if self.tray is not None:
-            self.tray.show()
-
-    def tray_status_aktualisieren(self):
-        self.tray_stopp.setEnabled(self.laeuft and not self.stop_ev.is_set())
+        self.tray = QSystemTrayIcon(tray_symbol(), self.haupt)
+        self.tray.setToolTip("Spamkiller")
+        self.tray.activated.connect(self.tray_aktiviert)
+        menue = QMenu(self.haupt)
+        menue.setAccessibleName("Spamkiller")
+        menue.addAction("Ö&ffnen", self.fenster_zeigen)
+        menue.addAction("&Beenden", self._beenden_fragen)
+        self.tray.setContextMenu(menue)
+        self.tray.show()
 
     def tray_aktiviert(self, grund):
         if grund in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
@@ -1828,7 +2103,6 @@ class Controller(sk.App):
                                        self._beenden_fragen, self.haupt.ansage)
         if dialog_ausfuehren(dialog) == QDialog.DialogCode.Accepted:
             self.haupt.meldung(dialog.status.text(), sprechen=False)
-            self.tray_aktualisieren()
             self.starten_bei_bedarf()
         dialog.deleteLater()
 
@@ -1850,6 +2124,8 @@ class Controller(sk.App):
 
     def aktualisieren(self):
         self.sperre.herzschlag()
+        # Beim Anmelden kann der Infobereich spaeter kommen als der Spam-Killer.
+        self.tray_aktualisieren()
         if sk._ende_signal.is_set():
             QApplication.quit()
             return
@@ -2015,11 +2291,13 @@ class WindowsTastenkuerzel(QAbstractNativeEventFilter):
 
 
 def starten(argv):
-    """Startet Qt mit derselben Einzelinstanzsperre wie Tk."""
+    """Startet Qt verdeckt mit derselben Einzelinstanzsperre wie Tk."""
     import signal
 
     app = QApplication.instance() or QApplication([sys.argv[0]])
     app.setQuitOnLastWindowClosed(False)
+    # Unter diesem Namen meldet sich das Symbol im Infobereich.
+    app.setApplicationName("Spamkiller")
     sperre = hilfen.Sperre(sk.SPERR_DATEI, haenger_nach=None)
     ok, pid = sperre.erwerben()
     name = servername()
@@ -2035,6 +2313,7 @@ def starten(argv):
         try:
             if sys.platform == "win32":
                 sk.windows_standarddateien()
+            spamkiller_ansage._ansage.erlaubt = fenster_sichtbar
             controller = Controller(sperre)
             hotkey = None
             try:
@@ -2054,7 +2333,7 @@ def starten(argv):
                 if hinweis:
                     logging.warning(hinweis)
                     controller.haupt.meldung(hinweis, sk.GOLD, sprechen=False)
-                if "--versteckt" not in argv:
+                if sys.platform == "win32" and "--versteckt" not in argv:
                     controller.fenster_zeigen()
                 return app.exec()
             finally:
@@ -2062,7 +2341,10 @@ def starten(argv):
                     if hotkey is not None:
                         hotkey.schliessen()
                 finally:
-                    controller.herunterfahren()
+                    try:
+                        controller.herunterfahren()
+                    finally:
+                        spamkiller_ansage._ansage.erlaubt = None
         finally:
             signal.signal(signal.SIGTERM, vorher)
             server.close()

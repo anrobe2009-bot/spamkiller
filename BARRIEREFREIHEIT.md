@@ -1,6 +1,8 @@
 # Tastaturbedienung in Spam-Killer
 
-Stand 15. Dezember 2026. Geprüft wurde der Quellcode der öffentlichen Fassung 0.1.1 mit Qt (`python3 spamkiller.py --qt`) sowie der Tk-Fassung. Die Kriterien WCAG 2.1.1 (Tastatur), 2.1.2 (keine Tastaturfalle), 2.4.3 (Fokusreihenfolge) und 2.4.7 (sichtbarer Fokus) dienen als Prüfraster für die Desktop-Oberfläche.
+Wir halten uns an die Vorgaben der DIN EN 301 549, soweit es uns möglich ist. Nicht geprüft und nicht zertifiziert.
+
+Stand 25. Dezember 2026. Unter Windows mit NVDA getestet. Orca ist ungetestet. Die Kriterien WCAG 2.1.1 (Tastatur), 2.1.2 (keine Tastaturfalle), 2.4.3 (Fokusreihenfolge) und 2.4.7 (sichtbarer Fokus) dienen als Orientierung für die Desktop-Oberfläche.
 
 ## Qt
 
@@ -14,12 +16,6 @@ Stand 15. Dezember 2026. Geprüft wurde der Quellcode der öffentlichen Fassung 
 | Fenster und Tray | Alt+S startet oder stoppt die automatische Prüfung. Alt+B und Esc blenden das Hauptfenster aus. Über die Einstellungen lässt sich das Programm nach einer Rückfrage ganz beenden. Das optionale Tray-Menü bietet Fenster öffnen, Stoppen und Programm ganz beenden. Der Aufruf des Tray-Menüs erfolgt über die Tastaturnavigation der jeweiligen Desktop-Umgebung. |
 
 Die automatisierten Qt-Tests verwenden `unittest` und `QTest` mit synthetischen Konten, Mails und temporären Dateien. Auf einem System mit PySide6 lässt sich die Qt-Suite mit `QT_QPA_PLATFORM=offscreen python3 -m unittest test_spamkiller_qt` ausführen. Für lokale Einzelinstanz-Tests müssen lokale Sockets verfügbar sein.
-
-### Verifikation in der Arbeitsumgebung
-
-Im öffentlichen Quellordner liefen mit `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -v` 101 Tests. 100 bestanden, darunter 25 der 26 Qt-Tests mit PySide6 6.11.1. Der Test `test_hintergrund_und_zweiter_start` scheiterte. Die Testumgebung verweigert das Binden lokaler Sockets. Die sieben Tk-Kacheltests wurden beim Aufbau der Testklasse übersprungen, weil Xvfb nicht starten konnte.
-
-Echte Tests mit NVDA und Orca fehlen. Systemdialoge, die Tastaturübergabe des nativen Trays, die globale Windows-Taste und die Sichtbarkeit des Fokus unter echten Desktop-Themes sind ungeprüft. Aus diesem Stand lässt sich keine WCAG-Konformität ableiten.
 
 ## Tk-Quellcodeprüfung
 

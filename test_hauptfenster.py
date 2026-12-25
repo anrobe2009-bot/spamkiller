@@ -223,7 +223,7 @@ class TestFehlerkorrekturen(Basis):
             self.addCleanup(p.stop)
 
     def review(self):
-        mail = {"id": b"1", "absender": "test@example.invalid", "betreff": "Test"}
+        mail = {"uid": "1", "uidvalidity": b"7", "absender": "test@example.invalid", "betreff": "Test"}
         callbacks = []
         fenster = SimpleNamespace(
             liste=Mock(winfo_children=lambda: []), info=Mock(), imap=Mock(),
@@ -284,7 +284,7 @@ class TestFehlerkorrekturen(Basis):
                     meldung.reset_mock()
                     fenster, callbacks = self.review()
                     markierte = fenster._markierte()
-                    markierte.append((1, {**markierte[0][1], "id": b"2"}))
+                    markierte.append((1, {**markierte[0][1], "uid": "2"}))
                     fenster._markierte = lambda: markierte
                     fenster.imap.loeschen.return_value = anzahl
                     sk.ReviewFenster._lernen_und_loeschen(fenster)
@@ -294,16 +294,15 @@ class TestFehlerkorrekturen(Basis):
                     self.assertEqual(meldung.showinfo.call_count, int(anzahl > 0))
 
         with patch.object(sk, "zaehler_addieren") as addieren:
-            for befehl in ("store", "expunge"):
+            for befehl in ("MOVE", "SEARCH"):
                 with self.subTest(befehl=befehl):
                     conn = sk.IMAPVerbindung("test", 993)
                     conn._papierkorb = "Papierkorb"
-                    conn._mail = Mock(copy=Mock(return_value=("OK", [])),
-                                      store=Mock(return_value=("OK", [])),
-                                      expunge=Mock(return_value=("OK", [])))
-                    getattr(conn._mail, befehl).return_value = ("NO", [])
+                    conn._mail = Mock(capability=Mock(return_value=("OK", [b"MOVE"])))
+                    conn._mail.uid.side_effect = lambda name, *args, nein=befehl: (
+                        ("NO", []) if name == nein else ("OK", [b"1"]))
                     with self.assertRaises(RuntimeError):
-                        conn._in_papierkorb([b"1"])
+                        conn._in_papierkorb(["1"])
                     addieren.assert_not_called()
 
     def test_gesamtzaehler_in_protokoll_und_hauptfenster(self):

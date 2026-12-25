@@ -4,13 +4,20 @@
 
 Spamkiller prüft mehrere E-Mail-Postfächer per IMAP auf Spam. In der Oberfläche kannst du übersehene Nachrichten markieren und die Spamregeln bearbeiten.
 
-## Neu in 0.1.1
+## Neu in 0.2.2
 
-Wir haben die Tastaturbedienung der Qt-Fassung nach DIN EN 301 549 und WCAG 2.2 (Stufe AA) überarbeitet. Alt-Kürzel führen zu Kacheln und Formularfeldern. F1 öffnet die Hilfe. Umschalt+F10 oder die Menütaste öffnet das Kontextmenü in Textfeldern.
+- Verschieben, Archivieren und Löschen arbeiten mit den festen IMAP-Kennungen (UIDs), nicht mehr mit laufenden Mail-Nummern.
+- Eine Mail lässt sich als reiner Text lesen und drucken; sie bleibt dabei ungelesen.
+- Angehakte Mails lassen sich archivieren.
+- Die eigene Sprachausgabe ist entfallen. Unter Windows gehen Meldungen an NVDA.
+- Windows: Einträge im Startmenü, darunter „Spamkiller deinstallieren“ mit der Frage, ob auch Konten und Daten gelöscht werden sollen.
+- Nur im Linux-Paket und im Quelltext, noch nicht in der Windows-MSI: neu gestaltetes Einstellungsfenster mit den Reitern Allgemein, Konten und Erweitert.
 
-Nach dem Schließen eines Dialogs kehrt der Fokus zum auslösenden Element zurück. Auch eine leere Mailtabelle zeigt einen Fokusrahmen. Das Tray-Menü wurde überarbeitet. Enter öffnet den Kontoeditor nur, wenn die Kontenliste den Fokus hat.
+Unter Windows mit NVDA getestet.
 
-Wir haben die Änderungen selbst mit KI-Unterstützung und automatisierten Tests geprüft. Tests mit NVDA oder Orca stehen noch aus. Rückmeldungen sind willkommen! Einzelheiten stehen im [Prüfbericht zur Tastaturbedienung](BARRIEREFREIHEIT.md).
+## Barrierefreiheit
+
+Wir halten uns an die Vorgaben der DIN EN 301 549, soweit es uns möglich ist. Nicht geprüft und nicht zertifiziert. Einzelheiten stehen in [BARRIEREFREIHEIT.md](BARRIEREFREIHEIT.md).
 
 ## Installation Linux
 
@@ -20,15 +27,13 @@ Aus dem Quellordner kannst du die Qt-Oberfläche mit `python3 spamkiller.py --qt
 
 ## Installation Windows
 
-Windows-Fassung ungetestet
-
-Starte das MSI und folge dem Installationsdialog. Öffne Spamkiller anschließend über das Desktop-Symbol. Die ZIP-Datei enthält die EXE für den direkten Start mit `spamkiller.exe --qt`. Hinweise zum Bau stehen in der [Windows-Bauanleitung](windows/BAU.md).
+Starte das MSI und folge dem Installationsdialog. Öffne Spamkiller anschließend über das Desktop-Symbol oder das Startmenü. Hinweise zum Bau stehen in der [Windows-Bauanleitung](windows/BAU.md).
 
 ## Bedienung per Tastatur
 
 Mit Tab und Umschalt+Tab wechselst du den Fokus. Mit Eingabe oder Leertaste öffnest du die fokussierte Kachel. F1 öffnet die Hilfe. Mit Strg+Plus und Strg+Minus änderst du die Schriftgröße.
 
-Für NVDA und reine Tastaturbedienung gebaut, Test mit NVDA steht noch aus, Rückmeldungen willkommen.
+Für NVDA und reine Tastaturbedienung gebaut, unter Windows mit NVDA getestet. Rückmeldungen willkommen.
 
 ## Datenschutz: alle Daten bleiben lokal
 

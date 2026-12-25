@@ -1,0 +1,4 @@
+/* Ergaenzung zu einstellungen.qss (die bleibt wortgleich mit CWB). */
+QWidget#hausinhalt { background-color: #f3f5fa; }
+QLabel#status { border: 3px solid transparent; border-radius: 7px; padding: 1px 4px; }
+QLabel#status:focus { border: 3px solid #c2410c; }

@@ -13,10 +13,11 @@ arbeit=$(mktemp -d)
 trap 'find "$arbeit" -depth -delete' EXIT
 trap 'exit 1' HUP INT TERM
 paket="$arbeit/$name"
-mkdir -p "$paket/linux" "$paket/windows"
+mkdir -p "$paket/linux" "$paket/windows" "$paket/bilder"
+cp -- "$projekt"/bilder/*.svg "$paket/bilder/"
 
 for datei in spamkiller.py spamkiller_qt.py spamkiller_ansage.py spamkiller_kern.py \
-    programm_hilfen.py passwort_krypto.py README.md BARRIEREFREIHEIT.md LICENSE NOTICE DRITTLIZENZEN.md VERSION \
+    programm_hilfen.py passwort_krypto.py mail_anzeige.py hausmenue.py einstellungen.qss hausmenue_zusatz.qss README.md BARRIEREFREIHEIT.md LICENSE NOTICE DRITTLIZENZEN.md VERSION \
     linux/INSTALL.md windows/BAU.md windows/__init__.py windows/laufzeit.py; do
     cp -- "$projekt/$datei" "$paket/$datei"
 done

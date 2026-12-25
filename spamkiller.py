@@ -34,6 +34,13 @@ import atexit
 
 
 def _logging_starten():
+    if sys.platform != "win32":
+        try:
+            from ctb_logger import setup_log, install_global_handler
+            setup_log("spamkiller")
+            install_global_handler()
+        except ImportError:
+            pass
     logging.basicConfig(filename=os.path.join(BASE_DIR, "fehler.log"), level=logging.ERROR, format="%(asctime)s %(levelname)s %(message)s", encoding="utf-8")
     sys.excepthook = lambda t,v,tb: logging.error("CRASH", exc_info=(t,v,tb))
 
@@ -176,6 +183,31 @@ ZEIGE_DATEI     = os.path.join(BASE_DIR, "spamkiller.zeigen")
 # ============================================================
 # IMAP-SERVER AUTO-ERKENNUNG
 # ============================================================
+IMAP_SERVER_MAP = {
+    "netcologne.de":  ("imap.netcologne.de",          993),
+    "gmail.com":      ("imap.gmail.com",               993),
+    "googlemail.com": ("imap.gmail.com",               993),
+    "gmx.de":         ("imap.gmx.net",                 993),
+    "gmx.net":        ("imap.gmx.net",                 993),
+    "gmx.at":         ("imap.gmx.net",                 993),
+    "gmx.ch":         ("imap.gmx.net",                 993),
+    "web.de":         ("imap.web.de",                  993),
+    "yahoo.de":       ("imap.mail.yahoo.com",          993),
+    "yahoo.com":      ("imap.mail.yahoo.com",          993),
+    "outlook.com":    ("outlook.office365.com",        993),
+    "hotmail.de":     ("outlook.office365.com",        993),
+    "hotmail.com":    ("outlook.office365.com",        993),
+    "live.de":        ("outlook.office365.com",        993),
+    "t-online.de":    ("secureimap.t-online.de",       993),
+    "freenet.de":     ("mx.freenet.de",                993),
+    "1und1.de":       ("imap.1und1.de",                993),
+    "ionos.de":       ("imap.ionos.de",                993),
+    "posteo.de":      ("posteo.de",                    993),
+    "mailbox.org":    ("imap.mailbox.org",             993),
+    "icloud.com":     ("imap.mail.me.com",             993),
+    "me.com":         ("imap.mail.me.com",             993),
+}
+
 KONTO_FARBEN = [
     "#d4af37",  # Gold
     "#54a0ff",  # Blau
@@ -189,6 +221,8 @@ KONTO_FARBEN = [
 
 def imap_server_erkennen(email_adr):
     domain = email_adr.strip().lower().split("@")[-1] if "@" in email_adr else ""
+    if domain in IMAP_SERVER_MAP:
+        return IMAP_SERVER_MAP[domain]
     return (f"imap.{domain}", 993)
 
 # ============================================================
@@ -493,10 +527,8 @@ class IMAPVerbindung:
             log_schreiben(f"❌ {self._adr} Login-Fehler: {e}", "rot")
             raise
 
-    def _papierkorb_finden(self):
-        """Sucht den Papierkorb-Ordner des Servers."""
-        if self._papierkorb:
-            return self._papierkorb
+    def _ordner_lesen(self):
+        """Liefert (Attribute, Name, Trennzeichen) aller Ordner oder None bei Fehler."""
         try:
             _, zeilen = self._mail.list()
         except Exception as e:
@@ -506,60 +538,82 @@ class IMAPVerbindung:
         for z in zeilen or []:
             if not z:
                 continue
+            literal = None
+            if isinstance(z, tuple):
+                z, literal = z[0], z[1].decode("utf-8", errors="ignore")
             t = z.decode("utf-8", errors="ignore")
-            m = _re.match(r'\((?P<flags>[^)]*)\)\s+(?:"[^"]*"|NIL)\s+(?P<name>.+)$', t)
+            m = _re.match(r'\((?P<flags>[^)]*)\)\s+(?P<trenner>"[^"]*"|NIL)\s+(?P<name>.+)$', t)
             if not m:
                 continue
-            name = m.group("name").strip()
-            if name.startswith('"') and name.endswith('"'):
+            name = literal if literal is not None else m.group("name").strip()
+            if literal is None and name.startswith('"') and name.endswith('"'):
                 name = name[1:-1]
-            ordner.append((m.group("flags").lower(), name))
+            trenner = m.group("trenner").strip('"')
+            ordner.append((m.group("flags").lower(), name, "" if trenner == "NIL" else trenner))
+        return ordner
+
+    def _papierkorb_finden(self):
+        """Sucht den Papierkorb-Ordner des Servers."""
+        if self._papierkorb:
+            return self._papierkorb
+        liste = self._ordner_lesen()
+        if liste is None:
+            return None
+        ordner = [(flags, name) for flags, name, _ in liste]
         for flags, name in ordner:
             if "\\trash" in flags:
                 self._papierkorb = name
                 return name
         kandidaten = ["papierkorb", "trash", "deleted items", "deleted messages",
-                      "gel&apy-schte elemente", "inbox.trash", "inbox.papierkorb"]
+                      "gel&apy-schte elemente", "inbox.trash", "inbox.papierkorb",
+                      "[gmail]/papierkorb", "[gmail]/trash"]
         for k in kandidaten:
             for _, name in ordner:
                 if name.lower() == k:
                     self._papierkorb = name
                     return name
-        # Manche Anbieter gruppieren Standardordner unter einem Namensraum.
-        for _, name in ordner:
-            namensraum, _, unterordner = name.lower().partition("]/")
-            if namensraum.startswith("[") and unterordner in ("papierkorb", "trash"):
-                self._papierkorb = name
-                return name
         return None
 
-    def _in_papierkorb(self, ids):
-        """Verschiebt Mails in den Papierkorb. Nie endgueltig loeschen."""
-        if not ids:
+    def _in_papierkorb(self, uids):
+        """Verschiebt Mails per UID in den Papierkorb. Nie endgueltig loeschen.
+
+        Der Posteingang muss bereits gewaehlt und die UIDVALIDITY geprueft sein."""
+        if not uids:
+            return 0
+        koennen = self._verschiebbar(uids)
+        vorher = self._vorhandene(uids)
+        if not vorher:
             return 0
         ziel = self._papierkorb_finden()
         if not ziel:
             log_schreiben(f"⚠ {self._adr}: Kein Papierkorb gefunden – nichts gelöscht", "gold")
             logging.error("Kein Papierkorb fuer %s", self._adr)
             return 0
-        menge = ",".join(i.decode() if isinstance(i, bytes) else str(i) for i in ids)
-        ziel_q = '"' + ziel.replace('"', '\\"') + '"'
-        try:
-            typ, _ = self._mail.copy(menge, ziel_q)
-        except Exception as e:
-            logging.error("COPY fehlgeschlagen: %s", e)
-            typ = "NO"
-        if typ != "OK":
-            log_schreiben(f"❌ {self._adr}: Verschieben in '{ziel}' fehlgeschlagen – nichts gelöscht", "rot")
-            return 0
-        typ, _ = self._mail.store(menge, "+FLAGS", "\\Deleted")
-        if typ != "OK":
-            raise RuntimeError("Die Mails konnten im Posteingang nicht zum Löschen markiert werden.")
-        typ, _ = self._mail.expunge()
-        if typ != "OK":
-            raise RuntimeError("Die Mails konnten nicht aus dem Posteingang entfernt werden.")
-        zaehler_addieren(len(ids))
-        return len(ids)
+        anzahl = self._verschieben(vorher, ziel, koennen)
+        zaehler_addieren(anzahl)
+        return anzahl
+
+    def _verschiebbar(self, uids):
+        """Prueft die UIDs und ob der Server einzelne Mails sicher verschieben kann."""
+        if not all(u and u.isdigit() for u in uids):
+            raise RuntimeError("Die Mails sind nicht eindeutig erkennbar. Bitte neu laden.")
+        typ, daten = self._mail.capability()
+        koennen = daten[-1].decode("ascii", errors="ignore").upper().split() if typ == "OK" else []
+        if "MOVE" not in koennen and "UIDPLUS" not in koennen:
+            raise RuntimeError("Der Server kann einzelne Mails nicht sicher verschieben. "
+                               "Alle Mails bleiben im Posteingang.")
+        return koennen
+
+    def _verschieben(self, uids, ordner, koennen):
+        """Liefert, wie viele Mails den Posteingang wirklich verlassen haben."""
+        menge = ",".join(uids)
+        if "MOVE" in koennen:
+            typ, _ = self._mail.uid("MOVE", menge, self._zitiert(ordner))
+            if typ != "OK":
+                raise RuntimeError(f"Der Server hat das Verschieben nach „{ordner}“ abgelehnt.")
+        else:
+            self._kopieren_und_entfernen(menge, ordner)
+        return len(uids) - len(self._vorhandene(uids))
 
     def _sicher(self):
         if not self._mail:
@@ -573,22 +627,25 @@ class IMAPVerbindung:
     def aufraeumen(self, regeln, whitelist):
         with self._lock:
             self._sicher()
-            self._mail.select("INBOX")
-            _, result = self._mail.search(None, "ALL")
-            ids = result[0].split()
+            self._inbox_waehlen()
+            if self._uidvalidity_gewaehlt is None:
+                raise RuntimeError("Der Server nennt keine UIDVALIDITY. Nichts gelöscht.")
+            ids = self._alle_uids()
             log_schreiben(f"📬 {self._adr}: {len(ids)} E-Mails", "grau")
             geloescht = wl_count = unbekannt = 0
             spam_ids = []
-            for mid in ids:
-                _, data = self._mail.fetch(mid, "(RFC822.HEADER)")
-                msg  = email_lib.message_from_bytes(data[0][1])
+            for uid in ids:
+                kopf = self._kopf_laden(uid)
+                if kopf is None:
+                    continue
+                msg  = email_lib.message_from_bytes(kopf)
                 subj = decode_wert(msg.get("Subject", ""))
                 frm  = decode_wert(msg.get("From", ""))
                 if ist_whitelisted(frm, whitelist):
                     wl_count += 1; continue
                 spam, grund = ist_spam(subj, frm, regeln)
                 if spam:
-                    spam_ids.append(mid)
+                    spam_ids.append(uid)
                     log_schreiben(f"🗑  {frm[:40]} | {subj[:35]} [{grund}]", "rot")
                 else:
                     unbekannt += 1
@@ -603,29 +660,156 @@ class IMAPVerbindung:
                 log_schreiben(f"✅ {self._adr}: {geloescht} Mails in den Papierkorb", "gruen")
             return geloescht, len(ids)
 
+    @staticmethod
+    def _zitiert(name):
+        return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    def _inbox_waehlen(self, uidvalidity=None, nur_lesen=False):
+        typ, _ = self._mail.select("INBOX", readonly=nur_lesen)
+        if typ != "OK":
+            raise RuntimeError("Der Posteingang konnte nicht geöffnet werden.")
+        self._uidvalidity_gewaehlt = self._uidvalidity()
+        if uidvalidity is not None and self._uidvalidity_gewaehlt != uidvalidity:
+            raise RuntimeError("Das Postfach hat sich geändert. Bitte neu laden.")
+
+    def _uidvalidity(self):
+        _, werte = self._mail.response("UIDVALIDITY")
+        return werte[-1] if werte and werte[-1] else None
+
+    @staticmethod
+    def _uidvalidity_verlangen(uidvalidity):
+        if uidvalidity is None:
+            raise RuntimeError("Die Mails sind nicht eindeutig erkennbar. Bitte neu laden.")
+
+    def _alle_uids(self):
+        typ, daten = self._mail.uid("SEARCH", "ALL")
+        if typ != "OK":
+            raise RuntimeError("Die Mails im Posteingang konnten nicht gelesen werden.")
+        return [u.decode() for u in (daten[0] or b"").split()]
+
+    def _kopf_laden(self, uid):
+        """Kopfzeilen einer Mail; None, wenn sie inzwischen verschwunden ist."""
+        typ, daten = self._mail.uid("FETCH", uid, "(BODY.PEEK[HEADER])")
+        if typ != "OK":
+            raise RuntimeError("Die Mails im Posteingang konnten nicht gelesen werden.")
+        return next((t[1] for t in daten or [] if isinstance(t, tuple)), None)
+
+    def _vorhandene(self, uids):
+        typ, daten = self._mail.uid("SEARCH", "UID", ",".join(uids))
+        if typ != "OK":
+            raise RuntimeError("Die Mails konnten im Posteingang nicht geprüft werden.")
+        gefunden = {u.decode() for u in (daten[0] or b"").split()}
+        return [u for u in uids if u in gefunden]
+
+    def _archiv_finden(self):
+        """Ordner mit \\Archive, sonst Archive/Archiv, sonst wird Archiv angelegt."""
+        ordner = self._ordner_lesen()
+        if ordner is None:
+            raise RuntimeError("Die Ordnerliste konnte nicht gelesen werden.")
+        brauchbar = [(flags.split(), name) for flags, name, _ in ordner
+                     if name.lower() != "inbox" and "\\noselect" not in flags.split()]
+        for flags, name in brauchbar:
+            if "\\archive" in flags:
+                return name
+        for gesucht in ("archive", "archiv", "inbox.archive", "inbox.archiv",
+                        "inbox/archive", "inbox/archiv"):
+            for _, name in brauchbar:
+                if name.lower() == gesucht:
+                    return name
+        trenner = next((t for _, name, t in ordner if name.lower() == "inbox" and t), ".")
+        # Manche Server erlauben neue Ordner nur unterhalb des Posteingangs.
+        for name in ("Archiv", f"INBOX{trenner}Archiv"):
+            typ, _ = self._mail.create(self._zitiert(name))
+            if typ == "OK":
+                try:
+                    self._mail.subscribe(self._zitiert(name))
+                except Exception as e:
+                    logging.warning("Archivordner nicht abonniert (%s)", type(e).__name__)
+                return name
+        raise RuntimeError("Es gibt keinen Archivordner, und er konnte nicht angelegt werden.")
+
+    def archivieren(self, uids, uidvalidity=None):
+        """Verschiebt Mails ins Archiv und liefert (Anzahl, Ordner). Loescht nie endgueltig."""
+        if not uids:
+            return 0, ""
+        self._uidvalidity_verlangen(uidvalidity)
+        with self._lock:
+            self._sicher()
+            self._inbox_waehlen(uidvalidity)
+            koennen = self._verschiebbar(uids)
+            vorher = self._vorhandene(uids)
+            if not vorher:
+                raise RuntimeError("Die Mails sind nicht mehr im Posteingang. Bitte neu laden.")
+            ordner = self._archiv_finden()
+            anzahl = self._verschieben(vorher, ordner, koennen)
+            if not anzahl:
+                raise RuntimeError("Es wurde keine Mail verschoben.")
+            log_schreiben(f"📦 {self._adr}: {anzahl} Mails archiviert", "blau")
+            return anzahl, ordner
+
+    def _kopieren_und_entfernen(self, menge, ordner):
+        typ, _ = self._mail.uid("COPY", menge, self._zitiert(ordner))
+        if typ != "OK":
+            raise RuntimeError(f"Das Kopieren nach „{ordner}“ ist fehlgeschlagen.")
+        entfernt = False
+        try:
+            typ, _ = self._mail.uid("STORE", menge, "+FLAGS.SILENT", "(\\Deleted)")
+            if typ == "OK":
+                # UID EXPUNGE trifft nur diese Mails.
+                typ, _ = self._mail.uid("EXPUNGE", menge)
+                entfernt = typ == "OK"
+        finally:
+            if not entfernt:
+                try:
+                    self._mail.uid("STORE", menge, "-FLAGS.SILENT", "(\\Deleted)")
+                except Exception as e:
+                    logging.error("Loeschmarke nicht zurueckgenommen (%s)", type(e).__name__)
+        if not entfernt:
+            raise RuntimeError("Die Mails wurden kopiert, bleiben aber auch im Posteingang.")
+
+    def mail_lesen(self, uid, uidvalidity=None):
+        """Laedt eine Mail nur lesend; sie bleibt ungelesen."""
+        if not uid or not uid.isdigit():
+            raise RuntimeError("Die Mail ist nicht eindeutig erkennbar. Bitte neu laden.")
+        self._uidvalidity_verlangen(uidvalidity)
+        with self._lock:
+            self._sicher()
+            self._inbox_waehlen(uidvalidity, nur_lesen=True)
+            typ, daten = self._mail.uid("FETCH", uid, "(BODY.PEEK[])")
+            if typ == "OK":
+                for teil in daten or []:
+                    if isinstance(teil, tuple):
+                        return teil[1]
+            raise RuntimeError("Die Mail konnte nicht geladen werden. Bitte neu laden.")
+
     def mails_laden(self):
         with self._lock:
             self._sicher()
-            self._mail.select("INBOX")
-            _, result = self._mail.search(None, "ALL")
-            ids = result[0].split()
+            self._inbox_waehlen()
+            uidvalidity = self._uidvalidity_gewaehlt
             mails = []
-            for mid in ids:
-                _, data = self._mail.fetch(mid, "(RFC822.HEADER)")
-                msg = email_lib.message_from_bytes(data[0][1])
+            for uid in self._alle_uids():
+                kopf = self._kopf_laden(uid)
+                if kopf is None:
+                    continue
+                msg = email_lib.message_from_bytes(kopf)
                 mails.append({
-                    "id":       mid,
+                    "uid":      uid,
+                    "uidvalidity": uidvalidity,
                     "betreff":  decode_wert(msg.get("Subject", "")) or "(kein Betreff)",
                     "absender": decode_wert(msg.get("From", ""))    or "(unbekannt)",
                     "datum":    decode_wert(msg.get("Date", ""))[:16],
                 })
             return mails
 
-    def loeschen(self, ids):
+    def loeschen(self, uids, uidvalidity):
+        if not uids:
+            return 0
+        self._uidvalidity_verlangen(uidvalidity)
         with self._lock:
             self._sicher()
-            self._mail.select("INBOX")
-            return self._in_papierkorb(ids)
+            self._inbox_waehlen(uidvalidity)
+            return self._in_papierkorb(uids)
 
     def trennen(self):
         with self._lock:
@@ -1502,7 +1686,7 @@ class App:
         ])
 
     def _status_text(self):
-        """Der ganze Statusblock als Text (Zustand und drei Zeilen), z. B. zum Vorlesen."""
+        """Der ganze Statusblock als Text (Zustand und drei Zeilen), z. B. für Screenreader."""
         return self._zustand()[1].replace("\n", " ") + "\n" + self._info_text()
 
     def _haupt_aktualisieren(self):
@@ -2065,11 +2249,12 @@ class ReviewFenster(_Toplevel):
         mails = [m for _, m in sel]
         neu_abs, neu_kw = lernen(mails, self.regeln, betreff_keywords_extrahieren,
                                  keyword_zulaessig, regeln_speichern, log_schreiben)
-        ids = [m["id"] for m in mails]
+        ids = [m["uid"] for m in mails]
+        uidvalidity = mails[0]["uidvalidity"]
         self.info.config(text=f"Löscht {len(ids)} Mails…", fg=ROT)
         def do():
             try:
-                verschoben = self.imap.loeschen(ids)
+                verschoben = self.imap.loeschen(ids, uidvalidity)
                 self.after(0, self._laden)
                 gelernt = f"\n🧠 {neu_abs} Absender blockiert\n🔑 {neu_kw} Keywords gelernt"
                 if verschoben:
@@ -2088,13 +2273,14 @@ class ReviewFenster(_Toplevel):
         if not sel:
             messagebox.showinfo("Nichts markiert", "Bitte Haken bei den Mails setzen."); return
         if not messagebox.askyesno("Nur löschen?", f"{len(sel)} Mails einmalig in den Papierkorb?"): return
-        ids = [m["id"] for _, m in sel]
+        ids = [m["uid"] for _, m in sel]
+        uidvalidity = sel[0][1]["uidvalidity"]
         for _, m in sel:
             log_schreiben(f"🗑  Einmalig gelöscht: {m['absender'][:50]}", "rot")
         self.info.config(text=f"Löscht {len(ids)} Mails…", fg=ORANGE)
         def do():
             try:
-                self.imap.loeschen(ids)
+                self.imap.loeschen(ids, uidvalidity)
                 self.after(0, self._laden)
             except Exception as e:
                 self.after(0, lambda fehler=str(e): self.info.config(text=f"Fehler: {fehler}", fg=ROT))
