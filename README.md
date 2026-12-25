@@ -9,7 +9,7 @@ Spamkiller prüft mehrere E-Mail-Postfächer per IMAP auf Spam. In der Oberfläc
 - Verschieben, Archivieren und Löschen arbeiten mit den festen IMAP-Kennungen (UIDs), nicht mehr mit laufenden Mail-Nummern.
 - Eine Mail lässt sich als reiner Text lesen und drucken; sie bleibt dabei ungelesen.
 - Angehakte Mails lassen sich archivieren.
-- Die eigene Sprachausgabe ist entfallen. Unter Windows gehen Meldungen an NVDA.
+- Die eigene Sprachausgabe ist entfallen, das Vorlesen übernimmt dein Screenreader.
 - Windows: Einträge im Startmenü, darunter „Spamkiller deinstallieren“ mit der Frage, ob auch Konten und Daten gelöscht werden sollen.
 - Nur im Linux-Paket und im Quelltext, noch nicht in der Windows-MSI: neu gestaltetes Einstellungsfenster mit den Reitern Allgemein, Konten und Erweitert.
 
