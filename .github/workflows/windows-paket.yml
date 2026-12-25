@@ -19,7 +19,7 @@ jobs:
       - name: Python-Abhängigkeiten installieren
         run: python -m pip install PySide6 "pyinstaller>=6.9" cryptography certifi Pillow pystray pywin32
       - name: Plattformneutrale Tests ausführen
-        run: python -m unittest test_schluessel test_hauptfenster test_hintergrund test_spamkiller_qt windows.test_paket
+        run: python -m unittest test_schluessel test_hauptfenster test_hintergrund test_archiv_anzeige test_spamkiller_qt windows.test_paket
       - name: WiX 4 installieren
         run: dotnet tool install --global wix --version "4.*"
       - name: EXE, MSI und ZIP bauen
@@ -38,7 +38,9 @@ jobs:
 
           $Msi = Join-Path $SpamkillerAusgabe "$Paketname.msi"
           $Zip = Join-Path $SpamkillerAusgabe "$Paketname.zip"
-          wix build -arch x64 -d "SpamkillerExe=$SpamkillerAusgabe\spamkiller.exe" -d "SpamkillerVersion=$Version" -o $Msi .\windows\Spamkiller.wxs
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /platform:x64 "/out:$SpamkillerAusgabe\entfernen.exe" .\windows\entfernen.cs
+          if ($LASTEXITCODE -ne 0) { throw 'Bau von entfernen.exe fehlgeschlagen.' }
+          wix build -arch x64 -d "EntfernenExe=$SpamkillerAusgabe\entfernen.exe" -d "SpamkillerExe=$SpamkillerAusgabe\spamkiller.exe" -d "SpamkillerVersion=$Version" -o $Msi .\windows\Spamkiller.wxs
           if ($LASTEXITCODE -ne 0) { throw 'WiX-Bau fehlgeschlagen.' }
 
           Compress-Archive -LiteralPath @("$SpamkillerAusgabe\spamkiller.exe", 'README.md', 'LICENSE', 'NOTICE', 'DRITTLIZENZEN.md') -DestinationPath $Zip

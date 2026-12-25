@@ -12,4 +12,4 @@
 | PyInstaller | GPLv2 oder neuer mit Ausnahme für gebündelte Anwendungen. |
 | WiX Toolset 4 | Microsoft Reciprocal License. |
 
-Die NVDA-Controller-DLL wird nicht mitgeliefert. Unter Windows dient SAPI als Rückfall für die Sprachausgabe.
+Die NVDA-Controller-DLL wird nicht mitgeliefert. Eine eigene Sprachausgabe gibt es nicht.
